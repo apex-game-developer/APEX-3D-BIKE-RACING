@@ -839,6 +839,9 @@ export default function App() {
     const store = storeRef.current!;
     const nextMuted = !store.getSnapshot().settings.muted;
     handleUpdateSettings({ muted: nextMuted });
+    if (!nextMuted) {
+      engineRef.current?.audio.ensureStarted();
+    }
   }, [handleUpdateSettings]);
 
   const handleChangeEnvironment = useCallback(

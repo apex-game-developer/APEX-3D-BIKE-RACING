@@ -8,6 +8,8 @@ export type EngineSoundProfile =
   | 'triple'
   | 'supercharged4';
 
+export type MusicTrackMode = 'menu' | 'race';
+
 /**
  * Procedural Web Audio Racing Sound Engine
  * - 5 distinct motorcycle engine synthesis profiles (Inline-4, V4, V-Twin, Triple, Supercharged-4)
@@ -25,6 +27,9 @@ export class AudioEngine {
   private envGain: GainNode | null = null;
   private hornBusGain: GainNode | null = null;
   private musicGain: GainNode | null = null;
+  private menuTrackGain: GainNode | null = null;
+  private raceTrackGain: GainNode | null = null;
+  private noiseBuffer: AudioBuffer | null = null;
 
   private oscPrimary: OscillatorNode | null = null;
   private oscHarmonic: OscillatorNode | null = null;
@@ -79,8 +84,11 @@ export class AudioEngine {
   private initialized = false;
   private engineActive = false;
   private musicActive = false;
+  private musicTrack: MusicTrackMode = 'menu';
+  private activeLoopTrack: MusicTrackMode | null = null;
   private musicTimerId: number | null = null;
   private musicStep = 0;
+  private autoplayArmed = false;
 
   private profile: EngineSoundProfile = 'inline4';
   private masterVolume = 0.72;
@@ -167,10 +175,76 @@ export class AudioEngine {
     return this.hornConfig;
   }
 
+  private handleAutoplayGesture = (): void => {
+    this.ensureStarted();
+    if (this.ctx && this.ctx.state === 'running') {
+      this.disarmAutoplayUnlock();
+    }
+  };
+
+  /**
+   * Safely unlocks WebAudio on the user's first pointer/key interaction when
+   * blocked by browser autoplay policies, emitting zero console errors or warnings.
+   */
+  public armAutoplayUnlock(): void {
+    if (typeof window === 'undefined') return;
+    if (this.initialized && this.ctx?.state === 'running') return;
+
+    // If user already interacted earlier in this tab session, start immediately
+    const userActivation = (
+      navigator as unknown as { userActivation?: { hasBeenActive?: boolean } }
+    )?.userActivation;
+    if (userActivation?.hasBeenActive) {
+      this.ensureStarted();
+      if (this.ctx?.state === 'running') return;
+    }
+
+    if (this.autoplayArmed) return;
+    this.autoplayArmed = true;
+    window.addEventListener('pointerdown', this.handleAutoplayGesture, {
+      passive: true,
+      capture: true,
+    });
+    window.addEventListener('keydown', this.handleAutoplayGesture, {
+      passive: true,
+      capture: true,
+    });
+    window.addEventListener('touchstart', this.handleAutoplayGesture, {
+      passive: true,
+      capture: true,
+    });
+  }
+
+  private disarmAutoplayUnlock(): void {
+    if (!this.autoplayArmed || typeof window === 'undefined') return;
+    this.autoplayArmed = false;
+    window.removeEventListener('pointerdown', this.handleAutoplayGesture, true);
+    window.removeEventListener('keydown', this.handleAutoplayGesture, true);
+    window.removeEventListener('touchstart', this.handleAutoplayGesture, true);
+  }
+
   public ensureStarted(): void {
     if (this.initialized) {
       if (this.ctx && this.ctx.state === 'suspended') {
-        void this.ctx.resume();
+        void this.ctx
+          .resume()
+          .then(() => {
+            if (this.ctx?.state === 'running') {
+              this.disarmAutoplayUnlock();
+              this.applyGainLevels();
+              if (this.musicActive) {
+                this.startMusicLoop();
+              }
+            }
+          })
+          .catch(() => {
+            // Silently wait for next user gesture if autoplay is still restricted
+          });
+      } else if (this.ctx?.state === 'running') {
+        this.disarmAutoplayUnlock();
+        if (this.musicActive && this.musicTimerId === null) {
+          this.startMusicLoop();
+        }
       }
       return;
     }
@@ -201,6 +275,8 @@ export class AudioEngine {
       const envGain = ctx.createGain();
       const hornBusGain = ctx.createGain();
       const musicGain = ctx.createGain();
+      const menuTrackGain = ctx.createGain();
+      const raceTrackGain = ctx.createGain();
 
       masterGain.connect(masterLimiter);
       engineGain.connect(masterGain);
@@ -208,6 +284,11 @@ export class AudioEngine {
       envGain.connect(masterGain);
       hornBusGain.connect(masterGain);
       musicGain.connect(masterGain);
+      menuTrackGain.connect(musicGain);
+      raceTrackGain.connect(musicGain);
+
+      menuTrackGain.gain.value = this.musicTrack === 'menu' ? 1 : 0;
+      raceTrackGain.gain.value = this.musicTrack === 'race' ? 1 : 0;
 
       this.masterLimiter = masterLimiter;
       this.masterGain = masterGain;
@@ -216,6 +297,8 @@ export class AudioEngine {
       this.envGain = envGain;
       this.hornBusGain = hornBusGain;
       this.musicGain = musicGain;
+      this.menuTrackGain = menuTrackGain;
+      this.raceTrackGain = raceTrackGain;
 
       // Engine harmonic synthesis chain
       const engineFilter = ctx.createBiquadFilter();
@@ -265,13 +348,14 @@ export class AudioEngine {
       this.oscWhine = oscWhine;
       this.whineGain = whineGain;
 
-      // Shared white noise buffer for wind rush & braking rotor/tire scrub
+      // Shared white noise buffer for wind rush, braking rotor scrub & synthwave percussion
       const noiseLen = ctx.sampleRate * 2;
       const noiseBuf = ctx.createBuffer(1, noiseLen, ctx.sampleRate);
       const data = noiseBuf.getChannelData(0);
       for (let i = 0; i < noiseLen; i += 1) {
         data[i] = Math.random() * 2 - 1;
       }
+      this.noiseBuffer = noiseBuf;
 
       // Wind rush layer
       const windSource = ctx.createBufferSource();
@@ -447,8 +531,28 @@ export class AudioEngine {
       this.setEngineProfile(this.profile);
       this.applyGainLevels();
 
-      if (this.musicActive) {
-        this.startMusicLoop();
+      if (ctx.state === 'suspended') {
+        void ctx
+          .resume()
+          .then(() => {
+            if (this.ctx?.state === 'running') {
+              this.disarmAutoplayUnlock();
+              this.applyGainLevels();
+              if (this.musicActive) {
+                this.startMusicLoop();
+              }
+            } else {
+              this.armAutoplayUnlock();
+            }
+          })
+          .catch(() => {
+            this.armAutoplayUnlock();
+          });
+      } else {
+        this.disarmAutoplayUnlock();
+        if (this.musicActive) {
+          this.startMusicLoop();
+        }
       }
     } catch {
       this.initialized = false;
@@ -476,18 +580,34 @@ export class AudioEngine {
       now,
       0.04,
     );
-    this.sfxGain.gain.setTargetAtTime(this.sfxVolume * 0.76, now, 0.04);
+    this.sfxGain.gain.setTargetAtTime(this.sfxVolume * 0.78, now, 0.04);
     this.envGain.gain.setTargetAtTime(this.environmentVolume * 0.85, now, 0.05);
     // Dedicated loud horn bus controlled cleanly by hornVolume (never buried by engine/wind, soft-limited)
     const hornBusLevel = this.muted
       ? 0
       : Math.max(0, Math.min(1.24, this.hornVolume * 1.24));
     this.hornBusGain.gain.setTargetAtTime(hornBusLevel, now, 0.02);
+
+    const trackScale = this.musicTrack === 'menu' ? 0.36 : 0.34;
     this.musicGain.gain.setTargetAtTime(
-      this.musicActive ? this.musicVolume * 0.34 : 0,
+      this.musicActive ? this.musicVolume * trackScale : 0,
       now,
-      0.12,
+      0.14,
     );
+
+    // Smooth crossfade between menu & racing soundtrack sub-buses
+    if (this.menuTrackGain && this.raceTrackGain) {
+      this.menuTrackGain.gain.setTargetAtTime(
+        this.musicActive && this.musicTrack === 'menu' ? 1 : 0,
+        now,
+        0.14,
+      );
+      this.raceTrackGain.gain.setTargetAtTime(
+        this.musicActive && this.musicTrack === 'race' ? 1 : 0,
+        now,
+        0.14,
+      );
+    }
   }
 
   public setEngineRunning(running: boolean): void {
@@ -642,115 +762,296 @@ export class AudioEngine {
     }
   }
 
-  public setMusicPlaying(playing: boolean): void {
+  public setMusicPlaying(playing: boolean, track?: MusicTrackMode): void {
+    const nextTrack = track ?? this.musicTrack;
+    const trackChanged = nextTrack !== this.musicTrack;
+    this.musicTrack = nextTrack;
     this.musicActive = playing;
-    this.applyGainLevels();
-    if (playing && this.initialized) {
-      this.startMusicLoop();
-    } else if (!playing) {
+
+    if (playing) {
+      if (!this.initialized || this.ctx?.state !== 'running') {
+        this.armAutoplayUnlock();
+      }
+      this.applyGainLevels();
+      if (this.initialized) {
+        if (trackChanged || this.musicTimerId === null || this.activeLoopTrack !== nextTrack) {
+          this.stopMusicLoop();
+          this.musicStep = 0;
+          this.startMusicLoop();
+        }
+      }
+    } else {
+      this.applyGainLevels();
       this.stopMusicLoop();
     }
   }
 
-  private startMusicLoop(): void {
-    if (this.musicTimerId !== null) return;
-    // Energetic 132 BPM driving synthwave racing arpeggio + sub-bass pulse
+  public getMusicTrack(): MusicTrackMode {
+    return this.musicTrack;
+  }
+
+  private triggerMenuMusicStep(): void {
+    if (
+      !this.ctx ||
+      !this.menuTrackGain ||
+      !this.musicActive ||
+      this.musicTrack !== 'menu' ||
+      this.muted ||
+      this.musicVolume <= 0.01 ||
+      this.ctx.state !== 'running'
+    ) {
+      return;
+    }
+
+    const now = this.ctx.currentTime;
+    const step = this.musicStep % 32; // 4-bar phrase @ 8th notes (112 BPM)
+    const barIdx = Math.floor(step / 8) % 4;
+    const beatStep = step % 8;
+
+    // 4-bar atmospheric synthwave chord progression: Dm9 -> Fmaj7 -> Bbmaj7 -> Csus4/C
+    const bassRoots = [73.42, 87.31, 58.27, 65.41]; // D2, F2, Bb1, C2
+    const padChords: [number, number, number][] = [
+      [293.66, 349.23, 440.0], // D4, F4, A4
+      [261.63, 349.23, 440.0], // C4, F4, A4
+      [233.08, 293.66, 349.23], // Bb3, D4, F4
+      [261.63, 329.63, 392.0], // C4, E4, G4
+    ];
+    const arpPatterns: number[][] = [
+      [293.66, 440.0, 523.25, 440.0, 587.33, 523.25, 440.0, 349.23],
+      [349.23, 440.0, 523.25, 659.25, 523.25, 440.0, 349.23, 440.0],
+      [233.08, 349.23, 440.0, 587.33, 440.0, 349.23, 293.66, 349.23],
+      [261.63, 392.0, 523.25, 587.33, 523.25, 392.0, 329.63, 392.0],
+    ];
+
+    // 1. Lush warm analog synthwave pad swelling on each bar downbeat
+    if (beatStep === 0) {
+      const chord = padChords[barIdx];
+      const padFilter = this.ctx.createBiquadFilter();
+      padFilter.type = 'lowpass';
+      padFilter.frequency.setValueAtTime(520, now);
+      padFilter.frequency.linearRampToValueAtTime(1180, now + 0.9);
+      padFilter.frequency.linearRampToValueAtTime(640, now + 2.05);
+      padFilter.Q.value = 1.4;
+
+      const padEnv = this.ctx.createGain();
+      padEnv.gain.setValueAtTime(0.001, now);
+      padEnv.gain.linearRampToValueAtTime(0.115, now + 0.36);
+      padEnv.gain.setValueAtTime(0.1, now + 1.55);
+      padEnv.gain.exponentialRampToValueAtTime(0.001, now + 2.18);
+
+      padFilter.connect(padEnv);
+      padEnv.connect(this.menuTrackGain);
+
+      chord.forEach((freq, idx) => {
+        const osc = this.ctx!.createOscillator();
+        osc.type = idx === 1 ? 'triangle' : 'sawtooth';
+        osc.frequency.setValueAtTime(freq, now);
+        osc.detune.setValueAtTime(idx === 0 ? -5 : idx === 2 ? 5 : 0, now);
+        const voiceGain = this.ctx!.createGain();
+        voiceGain.gain.value = 0.33;
+        osc.connect(voiceGain);
+        voiceGain.connect(padFilter);
+        osc.start(now);
+        osc.stop(now + 2.2);
+      });
+    }
+
+    // 2. Deep rolling synthwave analog bass pulse (8th-note pocket)
+    const bassFreq = bassRoots[barIdx] * (beatStep === 7 ? 1.5 : 1);
+    const bassOsc = this.ctx.createOscillator();
+    const bassFilter = this.ctx.createBiquadFilter();
+    const bassEnv = this.ctx.createGain();
+    bassOsc.type = 'sawtooth';
+    bassOsc.frequency.setValueAtTime(bassFreq, now);
+    bassFilter.type = 'lowpass';
+    bassFilter.frequency.setValueAtTime(beatStep % 2 === 0 ? 390 : 280, now);
+    bassFilter.frequency.exponentialRampToValueAtTime(125, now + 0.22);
+    bassFilter.Q.value = 2.0;
+
+    bassEnv.gain.setValueAtTime(0.001, now);
+    bassEnv.gain.linearRampToValueAtTime(beatStep % 2 === 0 ? 0.24 : 0.17, now + 0.015);
+    bassEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+
+    bassOsc.connect(bassFilter);
+    bassFilter.connect(bassEnv);
+    bassEnv.connect(this.menuTrackGain);
+    bassOsc.start(now);
+    bassOsc.stop(now + 0.25);
+
+    // 3. Shimmering neon arpeggio pluck
+    const arpFreq = arpPatterns[barIdx][beatStep];
+    const arpOsc = this.ctx.createOscillator();
+    const arpFilter = this.ctx.createBiquadFilter();
+    const arpEnv = this.ctx.createGain();
+    arpOsc.type = 'triangle';
+    arpOsc.frequency.setValueAtTime(arpFreq, now);
+    arpFilter.type = 'lowpass';
+    arpFilter.frequency.setValueAtTime(2200, now);
+    arpFilter.frequency.exponentialRampToValueAtTime(680, now + 0.2);
+
+    arpEnv.gain.setValueAtTime(0.001, now);
+    arpEnv.gain.linearRampToValueAtTime(beatStep % 2 === 0 ? 0.11 : 0.08, now + 0.01);
+    arpEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+
+    arpOsc.connect(arpFilter);
+    arpFilter.connect(arpEnv);
+    arpEnv.connect(this.menuTrackGain);
+    arpOsc.start(now);
+    arpOsc.stop(now + 0.23);
+
+    // 4. Tight punchy electronic kick on quarter beats (steps 0, 2, 4, 6)
+    if (beatStep % 2 === 0) {
+      const kickOsc = this.ctx.createOscillator();
+      const kickEnv = this.ctx.createGain();
+      kickOsc.type = 'sine';
+      kickOsc.frequency.setValueAtTime(106, now);
+      kickOsc.frequency.exponentialRampToValueAtTime(38, now + 0.1);
+      kickEnv.gain.setValueAtTime(0.25, now);
+      kickEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+      kickOsc.connect(kickEnv);
+      kickEnv.connect(this.menuTrackGain);
+      kickOsc.start(now);
+      kickOsc.stop(now + 0.13);
+    }
+
+    // 5. Crisp offbeat hi-hat & gated synthwave snare clap on beats 2 & 4
+    if (this.noiseBuffer && (beatStep % 2 === 1 || beatStep === 2 || beatStep === 6)) {
+      const isSnare = beatStep === 2 || beatStep === 6;
+      const noiseSrc = this.ctx.createBufferSource();
+      noiseSrc.buffer = this.noiseBuffer;
+      const filt = this.ctx.createBiquadFilter();
+      filt.type = isSnare ? 'bandpass' : 'highpass';
+      filt.frequency.setValueAtTime(isSnare ? 1450 : 6200, now);
+      filt.Q.value = isSnare ? 1.2 : 0.9;
+
+      const env = this.ctx.createGain();
+      env.gain.setValueAtTime(0.001, now);
+      env.gain.linearRampToValueAtTime(isSnare ? 0.085 : 0.042, now + 0.006);
+      env.gain.exponentialRampToValueAtTime(0.001, now + (isSnare ? 0.13 : 0.045));
+
+      noiseSrc.connect(filt);
+      filt.connect(env);
+      env.connect(this.menuTrackGain);
+      noiseSrc.start(now, Math.random() * 0.8, isSnare ? 0.14 : 0.055);
+    }
+
+    this.musicStep += 1;
+  }
+
+  private triggerRaceMusicStep(): void {
+    if (
+      !this.ctx ||
+      !this.raceTrackGain ||
+      !this.musicActive ||
+      this.musicTrack !== 'race' ||
+      this.muted ||
+      this.musicVolume <= 0.01 ||
+      this.ctx.state !== 'running'
+    ) {
+      return;
+    }
+
     const bassNotes = [55, 55, 65.41, 65.41, 73.42, 73.42, 65.41, 49.0]; // A1, C2, D2, C2, G1
     const leadNotes = [
       220, 261.63, 329.63, 392.0, 329.63, 261.63, 293.66, 329.63,
       220, 261.63, 329.63, 440.0, 392.0, 329.63, 293.66, 261.63,
     ];
 
-    const stepMs = Math.round((60 / 132 / 2) * 1000); // 8th-note groove (~227ms)
-    this.musicTimerId = window.setInterval(() => {
-      if (
-        !this.ctx ||
-        !this.musicGain ||
-        !this.musicActive ||
-        this.muted ||
-        this.musicVolume <= 0.01 ||
-        this.ctx.state !== 'running'
-      ) {
-        return;
-      }
+    const now = this.ctx.currentTime;
+    const step = this.musicStep % 16;
+    const barIdx = Math.floor(step / 2) % bassNotes.length;
 
-      const now = this.ctx.currentTime;
-      const step = this.musicStep % 16;
-      const barIdx = Math.floor(step / 2) % bassNotes.length;
+    // Driving synthwave sub-bass pulse
+    const bassOsc = this.ctx.createOscillator();
+    const bassFilter = this.ctx.createBiquadFilter();
+    const bassEnv = this.ctx.createGain();
+    bassOsc.type = 'sawtooth';
+    bassOsc.frequency.setValueAtTime(bassNotes[barIdx], now);
+    bassFilter.type = 'lowpass';
+    bassFilter.frequency.setValueAtTime(360, now);
+    bassFilter.frequency.exponentialRampToValueAtTime(140, now + 0.18);
 
-      // Driving synthwave sub-bass pulse
-      const bassOsc = this.ctx.createOscillator();
-      const bassFilter = this.ctx.createBiquadFilter();
-      const bassEnv = this.ctx.createGain();
-      bassOsc.type = 'sawtooth';
-      bassOsc.frequency.setValueAtTime(bassNotes[barIdx], now);
-      bassFilter.type = 'lowpass';
-      bassFilter.frequency.setValueAtTime(360, now);
-      bassFilter.frequency.exponentialRampToValueAtTime(140, now + 0.18);
+    bassEnv.gain.setValueAtTime(0.001, now);
+    bassEnv.gain.linearRampToValueAtTime(0.26, now + 0.015);
+    bassEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
 
-      bassEnv.gain.setValueAtTime(0.001, now);
-      bassEnv.gain.linearRampToValueAtTime(0.26, now + 0.015);
-      bassEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+    bassOsc.connect(bassFilter);
+    bassFilter.connect(bassEnv);
+    bassEnv.connect(this.raceTrackGain);
+    bassOsc.start(now);
+    bassOsc.stop(now + 0.21);
 
-      bassOsc.connect(bassFilter);
-      bassFilter.connect(bassEnv);
-      bassEnv.connect(this.musicGain);
-      bassOsc.start(now);
-      bassOsc.stop(now + 0.21);
+    // Clean electronic lead pulse on accented steps
+    if (step % 2 === 0 || step % 4 === 3) {
+      const leadOsc = this.ctx.createOscillator();
+      const leadEnv = this.ctx.createGain();
+      leadOsc.type = 'triangle';
+      leadOsc.frequency.setValueAtTime(leadNotes[step], now);
+      leadEnv.gain.setValueAtTime(0.001, now);
+      leadEnv.gain.linearRampToValueAtTime(0.12, now + 0.012);
+      leadEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.17);
+      leadOsc.connect(leadEnv);
+      leadEnv.connect(this.raceTrackGain);
+      leadOsc.start(now);
+      leadOsc.stop(now + 0.18);
+    }
 
-      // Clean electronic lead pulse on accented steps
-      if (step % 2 === 0 || step % 4 === 3) {
-        const leadOsc = this.ctx.createOscillator();
-        const leadEnv = this.ctx.createGain();
-        leadOsc.type = 'triangle';
-        leadOsc.frequency.setValueAtTime(leadNotes[step], now);
-        leadEnv.gain.setValueAtTime(0.001, now);
-        leadEnv.gain.linearRampToValueAtTime(0.12, now + 0.012);
-        leadEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.17);
-        leadOsc.connect(leadEnv);
-        leadEnv.connect(this.musicGain);
-        leadOsc.start(now);
-        leadOsc.stop(now + 0.18);
-      }
+    // Kick drum thump on quarter beats (steps 0, 2, 4, 6, ...)
+    if (step % 2 === 0) {
+      const kickOsc = this.ctx.createOscillator();
+      const kickEnv = this.ctx.createGain();
+      kickOsc.type = 'sine';
+      kickOsc.frequency.setValueAtTime(118, now);
+      kickOsc.frequency.exponentialRampToValueAtTime(38, now + 0.09);
+      kickEnv.gain.setValueAtTime(0.32, now);
+      kickEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+      kickOsc.connect(kickEnv);
+      kickEnv.connect(this.raceTrackGain);
+      kickOsc.start(now);
+      kickOsc.stop(now + 0.12);
+    }
 
-      // Kick drum thump on quarter beats (steps 0, 2, 4, 6, ...)
-      if (step % 2 === 0) {
-        const kickOsc = this.ctx.createOscillator();
-        const kickEnv = this.ctx.createGain();
-        kickOsc.type = 'sine';
-        kickOsc.frequency.setValueAtTime(118, now);
-        kickOsc.frequency.exponentialRampToValueAtTime(38, now + 0.09);
-        kickEnv.gain.setValueAtTime(0.32, now);
-        kickEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
-        kickOsc.connect(kickEnv);
-        kickEnv.connect(this.musicGain);
-        kickOsc.start(now);
-        kickOsc.stop(now + 0.12);
-      }
+    // Dynamic pursuit tension pulse during active Police Chase
+    if (this.pursuitIntensity > 0 && step % 2 === 1) {
+      const tensionOsc = this.ctx.createOscillator();
+      const tensionEnv = this.ctx.createGain();
+      tensionOsc.type = 'square';
+      tensionOsc.frequency.setValueAtTime(step % 4 === 3 ? 660 : 440, now);
+      tensionEnv.gain.setValueAtTime(0.001, now);
+      tensionEnv.gain.linearRampToValueAtTime(
+        0.055 * this.pursuitIntensity,
+        now + 0.008,
+      );
+      tensionEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+      tensionOsc.connect(tensionEnv);
+      tensionEnv.connect(this.raceTrackGain);
+      tensionOsc.start(now);
+      tensionOsc.stop(now + 0.085);
+    }
 
-      // Dynamic pursuit tension pulse during active Police Chase
-      if (this.pursuitIntensity > 0 && step % 2 === 1) {
-        const tensionOsc = this.ctx.createOscillator();
-        const tensionEnv = this.ctx.createGain();
-        tensionOsc.type = 'square';
-        tensionOsc.frequency.setValueAtTime(
-          step % 4 === 3 ? 660 : 440,
-          now,
-        );
-        tensionEnv.gain.setValueAtTime(0.001, now);
-        tensionEnv.gain.linearRampToValueAtTime(
-          0.055 * this.pursuitIntensity,
-          now + 0.008,
-        );
-        tensionEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
-        tensionOsc.connect(tensionEnv);
-        tensionEnv.connect(this.musicGain);
-        tensionOsc.start(now);
-        tensionOsc.stop(now + 0.085);
-      }
+    this.musicStep += 1;
+  }
 
-      this.musicStep += 1;
-    }, stepMs);
+  private startMusicLoop(): void {
+    if (this.musicTimerId !== null) return;
+    const track = this.musicTrack;
+    this.activeLoopTrack = track;
+
+    if (track === 'menu') {
+      // 112 BPM atmospheric synthwave menu groove (~268ms per 8th note)
+      const stepMs = Math.round((60 / 112 / 2) * 1000);
+      this.triggerMenuMusicStep();
+      this.musicTimerId = window.setInterval(() => {
+        this.triggerMenuMusicStep();
+      }, stepMs);
+    } else {
+      // 132 BPM high-energy synthwave racing groove (~227ms per 8th note)
+      const stepMs = Math.round((60 / 132 / 2) * 1000);
+      this.triggerRaceMusicStep();
+      this.musicTimerId = window.setInterval(() => {
+        this.triggerRaceMusicStep();
+      }, stepMs);
+    }
   }
 
   private stopMusicLoop(): void {
@@ -758,6 +1059,7 @@ export class AudioEngine {
       window.clearInterval(this.musicTimerId);
       this.musicTimerId = null;
     }
+    this.activeLoopTrack = null;
   }
 
   public updateTelemetry(
@@ -926,20 +1228,21 @@ export class AudioEngine {
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
-    osc.type = 'sine';
-    const startFreq = kind === 'confirm' ? 860 : kind === 'back' ? 520 : 720;
-    const endFreq = kind === 'confirm' ? 540 : kind === 'back' ? 310 : 420;
+    osc.type = kind === 'confirm' ? 'triangle' : 'sine';
+    const startFreq = kind === 'confirm' ? 980 : kind === 'back' ? 540 : 780;
+    const endFreq = kind === 'confirm' ? 620 : kind === 'back' ? 320 : 460;
     osc.frequency.setValueAtTime(startFreq, now);
-    osc.frequency.exponentialRampToValueAtTime(endFreq, now + 0.045);
-    gain.gain.setValueAtTime(0.09, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
+    osc.frequency.exponentialRampToValueAtTime(endFreq, now + 0.048);
+    gain.gain.setValueAtTime(0.13, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
     osc.connect(gain);
     gain.connect(this.sfxGain);
     osc.start(now);
-    osc.stop(now + 0.055);
+    osc.stop(now + 0.06);
   }
 
   public dispose(): void {
+    this.disarmAutoplayUnlock();
     this.stopMusicLoop();
     try {
       this.oscPrimary?.stop();
@@ -964,6 +1267,7 @@ export class AudioEngine {
     this.hornActive = false;
     this.sirenActive = false;
     this.pursuitIntensity = 0;
+    this.noiseBuffer = null;
     this.ctx = null;
   }
 }

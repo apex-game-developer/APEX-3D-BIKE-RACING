@@ -302,6 +302,7 @@ export class GameEngine {
     this.audio.setSettings(initialSettings);
     this.audio.setEngineProfile(spec.design.engineLayout);
     this.audio.setBikeHornConfig(getBikeLightingAudioConfig(spec).horn);
+    this.audio.armAutoplayUnlock();
 
     this.scene.add(this.environment.highwayGroup);
     this.scene.add(this.environment.showroomGroup);
@@ -694,7 +695,7 @@ export class GameEngine {
       this.audio.setHornActive(false);
       this.audio.setPoliceSiren(false);
       this.audio.setEngineRunning(false);
-      this.audio.setMusicPlaying(false);
+      this.audio.setMusicPlaying(true, 'menu');
       this.hornActive = false;
       this.isPaused = false;
       this.isFinished = false;
@@ -708,7 +709,7 @@ export class GameEngine {
       this.sparkLines.visible = false;
       this.audio.setPoliceSiren(false);
       this.audio.setEngineRunning(false);
-      this.audio.setMusicPlaying(false);
+      this.audio.setMusicPlaying(true, 'menu');
       this.isPaused = false;
       this.isFinished = false;
 
@@ -864,7 +865,7 @@ export class GameEngine {
 
       this.audio.ensureStarted();
       this.audio.setEngineRunning(true);
-      this.audio.setMusicPlaying(true);
+      this.audio.setMusicPlaying(true, 'race');
       this.emitTelemetryNow();
     }
   }
@@ -1155,7 +1156,7 @@ export class GameEngine {
     if (this.screen !== 'racing' || this.isFinished) return;
     this.isPaused = paused;
     this.audio.setEngineRunning(!paused);
-    this.audio.setMusicPlaying(!paused);
+    this.audio.setMusicPlaying(true, paused ? 'menu' : 'race');
     if (paused) {
       this.audio.setHornActive(false);
       this.audio.setPoliceSiren(false);
@@ -1187,7 +1188,7 @@ export class GameEngine {
     this.isPaused = true;
     this.audio.setPoliceSiren(false);
     this.audio.setEngineRunning(false);
-    this.audio.setMusicPlaying(false);
+    this.audio.setMusicPlaying(true, 'menu');
     const snap = this.buildTelemetrySnapshot(0, 0, missionSucceeded);
     this.callbacks.onTelemetry?.(snap);
     this.callbacks.onRunFinished?.(
