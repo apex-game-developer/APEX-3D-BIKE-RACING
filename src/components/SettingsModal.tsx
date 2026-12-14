@@ -95,13 +95,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       aria-modal="true"
       aria-label="Game settings"
     >
-      <div className="flex max-h-[92dvh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-white/14 bg-[#0B0F18] text-slate-100 shadow-2xl">
+      <div className="flex max-h-[86dvh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-white/14 bg-[#0B0F18] text-slate-100 shadow-2xl">
         {/* Header */}
-        <div className="flex shrink-0 items-center justify-between border-b border-white/10 bg-[#0E1422] px-4 py-3 sm:px-5">
+        <div className="flex shrink-0 items-center justify-between border-b border-white/10 bg-[#0E1422] px-3.5 py-2.5 sm:px-5 sm:py-3">
           <div className="flex items-center gap-2.5">
             <SlidersHorizontal className="h-4 w-4 text-[#38BDF8]" />
             <div>
-              <h2 className="font-display text-base font-bold text-white sm:text-lg">
+              <h2 className="font-display text-sm font-bold text-white sm:text-lg">
                 Settings &amp; System Preferences
               </h2>
               <p className="hidden text-[11px] text-slate-400 sm:block">
@@ -120,7 +120,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         {/* Landscape-friendly 2-column scrollable body */}
-        <div className="grid flex-1 grid-cols-1 gap-4 overflow-y-auto p-4 sm:grid-cols-2 sm:gap-5 sm:p-5">
+        <div className="grid flex-1 grid-cols-1 gap-3 overflow-y-auto p-3 sm:grid-cols-2 sm:gap-5 sm:p-5">
           {/* LEFT COLUMN: Audio + Graphics */}
           <div className="space-y-4">
             {/* Audio Controls */}

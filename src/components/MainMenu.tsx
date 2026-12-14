@@ -188,7 +188,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   return (
     <div
       data-menu-layout="landscape-v1"
-      className="pointer-events-none fixed inset-0 z-20 flex h-dvh w-dvw flex-col justify-between overflow-hidden hud-safe-inset"
+      className="pointer-events-none fixed inset-0 z-20 flex h-dvh w-dvw flex-col justify-between gap-1.5 sm:gap-2 overflow-hidden hud-safe-inset"
     >
       {/* Directional dark metallic scrim on left & bottom keeping live 3D motorcycle showcase clear */}
       <div
@@ -202,27 +202,30 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
       {/* A. TOP HEADER BAR */}
       <header className="pointer-events-auto relative z-20 flex shrink-0 items-center justify-between gap-2 sm:gap-4">
-        {/* Brand Logo & Subtitle */}
-        <div className="min-w-0 shrink-0">
-          <div className="flex items-baseline gap-2">
-            <span
-              className={`font-display font-extrabold tracking-tight text-white uppercase whitespace-nowrap ${
-                isCompactHeight ? 'text-sm sm:text-base' : 'text-lg sm:text-xl'
-              }`}
-            >
-              APEX VELOCITY 3D
-            </span>
-            <span
-              className={`hidden font-semibold tracking-[0.2em] text-[#38BDF8] uppercase whitespace-nowrap sm:inline ${
-                isCompactHeight ? 'text-[9px]' : 'text-[11px]'
-              }`}
-            >
-              SUPERBIKE LEGENDS
-            </span>
-          </div>
-          <p className="text-[9px] font-semibold tracking-[0.18em] text-[#38BDF8] uppercase sm:hidden">
+        {/* Brand Logo & Subtitle (dedicated non-overlapping stack on mobile/compact screens) */}
+        <div className="min-w-0 flex flex-col gap-0.5 leading-none lg:flex-row lg:items-baseline lg:gap-2.5">
+          <span
+            className={`font-display font-extrabold tracking-tight text-white uppercase whitespace-nowrap truncate ${
+              isVeryCompact
+                ? 'text-xs sm:text-sm'
+                : isCompactHeight
+                  ? 'text-sm sm:text-base'
+                  : 'text-base sm:text-lg md:text-xl'
+            }`}
+          >
+            APEX VELOCITY 3D
+          </span>
+          <span
+            className={`font-semibold tracking-[0.18em] text-[#38BDF8] uppercase whitespace-nowrap truncate ${
+              isVeryCompact
+                ? 'text-[8px] sm:text-[9px]'
+                : isCompactHeight
+                  ? 'text-[9px] sm:text-[10px]'
+                  : 'text-[10px] sm:text-[11px]'
+            }`}
+          >
             SUPERBIKE LEGENDS
-          </p>
+          </span>
         </div>
 
         {/* Right Utility Cluster: Profile, World/Weather, Sound, Settings */}
@@ -403,24 +406,24 @@ export const MainMenu: React.FC<MainMenuProps> = ({
       </header>
 
       {/* B. MAIN SHOWCASE AREA (Left Editorial Lockup + Open Center-Right 3D Motorcycle Stage) */}
-      <main className="relative z-10 flex min-h-0 flex-1 items-center justify-between gap-4 py-1 sm:py-2">
+      <main className="relative z-10 flex min-h-0 flex-1 items-center justify-between gap-3 py-0.5 sm:gap-4 sm:py-1.5">
         <div
-          className={`pointer-events-auto flex flex-col justify-center ${
+          className={`pointer-events-auto flex min-w-0 flex-col justify-center ${
             isVeryCompact
-              ? 'max-w-[270px]'
+              ? 'max-w-[260px] gap-1'
               : isCompactHeight
-                ? 'max-w-[310px]'
-                : 'max-w-[420px]'
+                ? 'max-w-[300px] gap-1.5'
+                : 'max-w-[420px] gap-2'
           }`}
         >
-          {/* Equipped Superbike Spec Eyebrow */}
-          <div className="flex items-center gap-1.5 text-[10px] font-semibold tracking-[0.14em] text-[#38BDF8] uppercase sm:text-xs">
-            <span className="truncate">{activeBike.model}</span>
-            <span className="text-slate-500">·</span>
+          {/* Equipped Superbike Telemetry Row (cleanly separated from top header) */}
+          <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10px] font-semibold tracking-[0.12em] text-[#38BDF8] uppercase sm:text-xs">
+            <span className="truncate max-w-[140px] sm:max-w-none">{activeBike.model}</span>
+            <span aria-hidden="true" className="text-slate-500">·</span>
             <span className="font-mono-tabular text-slate-200 whitespace-nowrap">
               {perf.horsepower} HP
             </span>
-            <span className="text-slate-500">·</span>
+            <span aria-hidden="true" className="text-slate-500">·</span>
             <span className="font-mono-tabular text-slate-200 whitespace-nowrap">
               {topSpeedDisplay} {unitLabel}
             </span>
@@ -430,10 +433,10 @@ export const MainMenu: React.FC<MainMenuProps> = ({
           <h1
             className={`font-display font-extrabold tracking-tight text-white uppercase leading-[1.02] ${
               isVeryCompact
-                ? 'mt-1 text-xl'
+                ? 'text-lg sm:text-xl'
                 : isCompactHeight
-                  ? 'mt-1 text-2xl sm:text-3xl'
-                  : 'mt-2 text-4xl lg:text-5xl'
+                  ? 'text-xl sm:text-2xl md:text-3xl'
+                  : 'text-3xl sm:text-4xl lg:text-5xl'
             }`}
           >
             OWN EVERY HORIZON
@@ -441,12 +444,12 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
           {/* Short Mode Description */}
           <p
-            className={`text-slate-300 leading-snug line-clamp-2 ${
+            className={`text-slate-300 leading-snug ${
               isVeryCompact
-                ? 'mt-1 text-[11px]'
+                ? 'text-[10px] line-clamp-1'
                 : isCompactHeight
-                  ? 'mt-1.5 text-xs'
-                  : 'mt-2.5 text-sm'
+                  ? 'text-[11px] sm:text-xs line-clamp-1 sm:line-clamp-2'
+                  : 'text-xs sm:text-sm line-clamp-2'
             }`}
           >
             {activeModeMeta.description}
@@ -454,37 +457,37 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
           {/* Prominent PLAY / CONTINUE Action + All Modes Grid Button */}
           <div
-            className={`flex items-center gap-2 ${
-              isVeryCompact ? 'mt-2' : isCompactHeight ? 'mt-2.5' : 'mt-5'
+            className={`flex items-center gap-1.5 sm:gap-2 ${
+              isVeryCompact ? 'pt-0.5' : isCompactHeight ? 'pt-1' : 'pt-2.5'
             }`}
           >
             <button
               type="button"
               onClick={handlePrimaryPlay}
-              className={`flex items-center justify-center gap-2 rounded-lg bg-[#E11D48] font-display font-bold tracking-wider text-white uppercase shadow-lg shadow-[#E11D48]/30 transition-colors hover:bg-[#BE123C] whitespace-nowrap ${
+              className={`flex items-center justify-center gap-1.5 sm:gap-2 rounded-lg bg-[#E11D48] font-display font-bold tracking-wider text-white uppercase shadow-lg shadow-[#E11D48]/30 transition-colors hover:bg-[#BE123C] whitespace-nowrap ${
                 isVeryCompact
-                  ? 'h-9 px-4 text-xs'
+                  ? 'h-8 px-3 text-[11px]'
                   : isCompactHeight
-                    ? 'h-10 px-5 text-xs'
+                    ? 'h-9 px-4 text-xs'
                     : 'h-12 px-7 text-sm'
               }`}
             >
-              <Play className="h-4 w-4 fill-current shrink-0" />
-              <span>
+              <Play className="h-3.5 w-3.5 sm:h-4 sm:w-4 fill-current shrink-0" />
+              <span className="truncate max-w-[165px] sm:max-w-none">
                 {hasPlayedBefore ? 'CONTINUE' : 'PLAY'} · {activeModeMeta.title}
               </span>
-              <ChevronRight className="h-4 w-4 shrink-0" />
+              <ChevronRight className="h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0" />
             </button>
 
             <button
               type="button"
               onClick={onOpenModes}
               aria-label="View all 9 game modes"
-              className={`hud-glass-panel flex items-center justify-center gap-1.5 rounded-lg font-semibold text-slate-200 transition-colors hover:border-[#38BDF8] hover:text-white whitespace-nowrap ${
+              className={`hud-glass-panel flex items-center justify-center gap-1.5 rounded-lg font-semibold text-slate-200 transition-colors hover:border-[#38BDF8] hover:text-white whitespace-nowrap shrink-0 ${
                 isVeryCompact
-                  ? 'h-9 px-2.5 text-[11px]'
+                  ? 'h-8 px-2.5 text-[10px]'
                   : isCompactHeight
-                    ? 'h-10 px-3 text-xs'
+                    ? 'h-9 px-3 text-[11px]'
                     : 'h-12 px-4 text-xs'
               }`}
             >
@@ -513,7 +516,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
       </main>
 
       {/* C + D. BOTTOM SECTION: All 9 Game Modes Strip + 6-Item Bottom Navigation Bar */}
-      <footer className="pointer-events-auto relative z-20 flex shrink-0 flex-col gap-1.5 sm:gap-2">
+      <footer className="pointer-events-auto relative z-20 flex shrink-0 flex-col gap-1 sm:gap-1.5">
         {/* C. Horizontal 9-Mode Selection Strip */}
         <div
           role="listbox"
@@ -531,9 +534,9 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                 onClick={() => handleModeCardClick(meta)}
                 className={`group flex shrink-0 flex-col justify-between rounded-lg border text-left transition-colors ${
                   isVeryCompact
-                    ? 'w-[126px] px-2.5 py-1.5'
+                    ? 'w-[114px] px-2 py-1'
                     : isCompactHeight
-                      ? 'w-[144px] px-2.5 py-1.5'
+                      ? 'w-[132px] px-2.5 py-1.5'
                       : 'w-[162px] px-3 py-2'
                 } ${
                   isSelected
@@ -541,18 +544,18 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     : 'border-white/12 bg-[#080D17]/88 text-slate-300 hover:border-white/28 hover:bg-[#0E1626]/94 hover:text-white'
                 }`}
               >
-                <div className="flex items-center justify-between gap-1.5">
+                <div className="flex items-center justify-between gap-1">
                   <span
                     style={{ color: isSelected ? '#38BDF8' : meta.accentHex }}
                     className="shrink-0"
                   >
                     {getModeIcon(
                       meta.id,
-                      isVeryCompact ? 'h-3.5 w-3.5' : 'h-4 w-4',
+                      isVeryCompact ? 'h-3 w-3' : 'h-3.5 w-3.5 sm:h-4 sm:w-4',
                     )}
                   </span>
                   <span
-                    className={`font-mono-tabular text-[9px] font-semibold uppercase tracking-wider truncate ${
+                    className={`font-mono-tabular text-[8px] sm:text-[9px] font-semibold uppercase tracking-wider truncate ${
                       isSelected ? 'text-[#38BDF8]' : 'text-slate-500'
                     }`}
                   >
@@ -567,27 +570,29 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                             : 'Open'}
                   </span>
                 </div>
-                <div className="mt-1">
+                <div className="mt-0.5 sm:mt-1">
                   <p
                     className={`font-display font-bold leading-tight truncate text-white ${
-                      isVeryCompact ? 'text-[11px]' : 'text-xs'
+                      isVeryCompact ? 'text-[10px]' : 'text-[11px] sm:text-xs'
                     }`}
                   >
                     {meta.title}
                   </p>
-                  <p className="mt-0.5 truncate text-[10px] text-slate-400">
-                    {meta.tagline}
-                  </p>
+                  {!isVeryCompact && (
+                    <p className="mt-0.5 truncate text-[9px] sm:text-[10px] text-slate-400">
+                      {meta.tagline}
+                    </p>
+                  )}
                 </div>
               </button>
             );
           })}
         </div>
 
-        {/* D. Bottom 6-Item Navigation Bar */}
+        {/* D. Bottom 6-Item Navigation Bar (clean horizontal scroll on narrow landscape, 6-col grid on tablet/desktop) */}
         <nav
           aria-label="Primary game navigation"
-          className="hud-glass-panel grid grid-cols-6 gap-1 rounded-lg p-1"
+          className="hud-glass-panel flex items-center gap-1 overflow-x-auto rounded-lg p-1 md:grid md:grid-cols-6"
         >
           {(
             [
@@ -647,8 +652,12 @@ export const MainMenu: React.FC<MainMenuProps> = ({
               key={item.id}
               type="button"
               onClick={item.onClick}
-              className={`flex items-center justify-center gap-1.5 rounded-md font-medium transition-colors whitespace-nowrap ${
-                isCompactHeight ? 'h-8 px-1.5 text-[11px]' : 'h-9 px-2.5 text-xs'
+              className={`flex flex-1 min-w-max md:min-w-0 shrink-0 items-center justify-center gap-1.5 rounded-md font-medium transition-colors whitespace-nowrap ${
+                isVeryCompact
+                  ? 'h-7 px-2.5 text-[10px]'
+                  : isCompactHeight
+                    ? 'h-8 px-2.5 text-[11px]'
+                    : 'h-9 px-2.5 text-xs'
               } ${
                 item.accent
                   ? 'bg-[#E11D48]/20 text-white hover:bg-[#E11D48]/35'
@@ -661,8 +670,8 @@ export const MainMenu: React.FC<MainMenuProps> = ({
               <span className="truncate">
                 {'shortLabel' in item ? (
                   <>
-                    <span className="sm:hidden">{item.shortLabel}</span>
-                    <span className="hidden sm:inline">{item.label}</span>
+                    <span className="md:hidden">{item.shortLabel}</span>
+                    <span className="hidden md:inline">{item.label}</span>
                   </>
                 ) : (
                   item.label

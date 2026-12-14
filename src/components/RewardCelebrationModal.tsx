@@ -92,7 +92,7 @@ export const RewardCelebrationModal: React.FC<RewardCelebrationModalProps> = ({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.18 }}
-          className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-black/82 p-4"
+          className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-black/82 p-2.5 sm:p-4 hud-safe-inset"
           role="dialog"
           aria-modal="true"
           aria-labelledby="reward-modal-title"
@@ -118,7 +118,7 @@ export const RewardCelebrationModal: React.FC<RewardCelebrationModalProps> = ({
               duration: 0.28,
               ease: [0.16, 1, 0.3, 1],
             }}
-            className="relative w-full max-w-md overflow-hidden rounded-lg border border-white/15 bg-[#0C1018] p-6"
+            className="relative max-h-[86dvh] w-full max-w-md overflow-y-auto rounded-lg border border-white/15 bg-[#0C1018] p-3.5 sm:p-5 md:p-6 shadow-2xl"
           >
             {/* Subtle top racing gold hairline accent */}
             <div
@@ -131,7 +131,7 @@ export const RewardCelebrationModal: React.FC<RewardCelebrationModalProps> = ({
             />
 
             {/* Header Crest + Title */}
-            <div className="flex items-start gap-3.5">
+            <div className="flex items-start gap-2.5 sm:gap-3.5">
               <motion.div
                 initial={
                   prefersReducedMotion ? undefined : { scale: 0.65, rotate: -10 }
@@ -143,17 +143,17 @@ export const RewardCelebrationModal: React.FC<RewardCelebrationModalProps> = ({
                   duration: 0.36,
                   ease: [0.16, 1, 0.3, 1],
                 }}
-                className="flex h-12 w-12 shrink-0 items-center justify-center rounded-md border border-[#F59E0B]/40 bg-[#1B150B] text-[#F59E0B]"
+                className="flex h-9 w-9 sm:h-11 sm:w-11 md:h-12 md:w-12 shrink-0 items-center justify-center rounded-md border border-[#F59E0B]/40 bg-[#1B150B] text-[#F59E0B]"
               >
                 {reward.source === 'achievement' ? (
-                  <Award className="h-6 w-6" />
+                  <Award className="h-5 w-5 md:h-6 md:w-6" />
                 ) : (
-                  <Trophy className="h-6 w-6" />
+                  <Trophy className="h-5 w-5 md:h-6 md:w-6" />
                 )}
               </motion.div>
 
               <div className="min-w-0 flex-1">
-                <p className="text-xs font-medium text-[#F59E0B]">
+                <p className="text-[10px] sm:text-xs font-medium text-[#F59E0B]">
                   {sourceLabel}
                   {reward.difficulty
                     ? ` · ${DIFFICULTY_LABELS[reward.difficulty]}`
@@ -161,26 +161,28 @@ export const RewardCelebrationModal: React.FC<RewardCelebrationModalProps> = ({
                 </p>
                 <h2
                   id="reward-modal-title"
-                  className="font-display mt-0.5 text-2xl font-bold leading-tight text-white [text-wrap:balance]"
+                  className="font-display mt-0.5 text-base sm:text-xl md:text-2xl font-bold leading-tight text-white [text-wrap:balance]"
                 >
                   {reward.title}
                 </h2>
-                <p className="mt-1 text-xs text-slate-400">{reward.subtitle}</p>
+                <p className="mt-0.5 text-[11px] sm:text-xs text-slate-400 leading-snug">
+                  {reward.subtitle}
+                </p>
               </div>
             </div>
 
             {/* Animated Reward Payout Breakdown */}
-            <div className="mt-5 grid grid-cols-2 gap-3 border-y border-white/10 py-4 font-mono-tabular">
+            <div className="mt-3 sm:mt-4 md:mt-5 grid grid-cols-2 gap-2.5 sm:gap-3 border-y border-white/10 py-2.5 sm:py-3.5 md:py-4 font-mono-tabular">
               <div>
-                <span className="block text-[11px] text-slate-400">
+                <span className="block text-[10px] sm:text-[11px] text-slate-400">
                   Credits Awarded
                 </span>
-                <p className="mt-1 text-2xl font-bold text-[#F59E0B]">
+                <p className="mt-0.5 sm:mt-1 text-lg sm:text-xl md:text-2xl font-bold text-[#F59E0B]">
                   +{(displayCredits + displayBonus).toLocaleString()}{' '}
-                  <span className="text-xs font-semibold text-[#FBBF24]">CR</span>
+                  <span className="text-[11px] sm:text-xs font-semibold text-[#FBBF24]">CR</span>
                 </p>
                 {reward.difficultyBonusCredits > 0 && (
-                  <p className="mt-0.5 text-[11px] text-[#10B981]">
+                  <p className="mt-0.5 text-[10px] sm:text-[11px] text-[#10B981]">
                     Includes +{displayBonus.toLocaleString()} CR{' '}
                     {reward.difficulty
                       ? DIFFICULTY_LABELS[reward.difficulty]
@@ -191,37 +193,37 @@ export const RewardCelebrationModal: React.FC<RewardCelebrationModalProps> = ({
               </div>
 
               <div>
-                <span className="block text-[11px] text-slate-400">
+                <span className="block text-[10px] sm:text-[11px] text-slate-400">
                   Experience Earned
                 </span>
-                <p className="mt-1 text-2xl font-bold text-white">
+                <p className="mt-0.5 sm:mt-1 text-lg sm:text-xl md:text-2xl font-bold text-white">
                   +{displayXp.toLocaleString()}{' '}
-                  <span className="text-xs font-semibold text-slate-300">XP</span>
+                  <span className="text-[11px] sm:text-xs font-semibold text-slate-300">XP</span>
                 </p>
-                <p className="mt-0.5 text-[11px] text-slate-400">
+                <p className="mt-0.5 text-[10px] sm:text-[11px] text-slate-400">
                   Added to rider career
                 </p>
               </div>
             </div>
 
             {/* Rider Level & Animated XP Progress Bar */}
-            <div className="mt-4">
-              <div className="flex items-center justify-between text-xs font-mono-tabular">
+            <div className="mt-2.5 sm:mt-3.5 md:mt-4">
+              <div className="flex items-center justify-between gap-2 text-[11px] sm:text-xs font-mono-tabular">
                 <span className="flex items-center gap-1.5 font-semibold text-white">
-                  <Zap className="h-3.5 w-3.5 text-[#F59E0B]" />
+                  <Zap className="h-3.5 w-3.5 text-[#F59E0B] shrink-0" />
                   <span>
                     {leveledUp
                       ? `Level ${reward.previousLevel} → Level ${reward.newLevel}`
                       : `Rider Level ${reward.newLevel}`}
                   </span>
                 </span>
-                <span className="text-slate-400">
+                <span className="text-slate-400 whitespace-nowrap">
                   {reward.newXp.toLocaleString()} /{' '}
                   {reward.nextLevelXp.toLocaleString()} XP
                 </span>
               </div>
 
-              <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-white/10">
+              <div className="mt-1.5 sm:mt-2 h-1.5 sm:h-2 w-full overflow-hidden rounded-full bg-white/10">
                 <div
                   className="h-full bg-[#F59E0B] transition-[width] duration-150"
                   style={{ width: `${barPercent}%` }}
@@ -229,7 +231,7 @@ export const RewardCelebrationModal: React.FC<RewardCelebrationModalProps> = ({
               </div>
 
               {leveledUp && (
-                <div className="mt-2.5 flex items-center gap-2 rounded-md border border-[#F59E0B]/35 bg-[#1B1408] px-3 py-2 text-xs text-[#FBBF24]">
+                <div className="mt-2 flex items-center gap-2 rounded-md border border-[#F59E0B]/35 bg-[#1B1408] px-2.5 py-1.5 sm:px-3 sm:py-2 text-[11px] sm:text-xs text-[#FBBF24]">
                   <Sparkles className="h-3.5 w-3.5 shrink-0" />
                   <span>
                     Level Up! You advanced to Rider Level {reward.newLevel}.
@@ -240,7 +242,7 @@ export const RewardCelebrationModal: React.FC<RewardCelebrationModalProps> = ({
 
             {/* Secondary Achievement Unlock Banner */}
             {reward.unlockedAchievementTitles.length > 0 && (
-              <div className="mt-3 rounded-md border border-[#10B981]/35 bg-[#0C1D17] px-3.5 py-2.5 text-xs">
+              <div className="mt-2.5 sm:mt-3 rounded-md border border-[#10B981]/35 bg-[#0C1D17] px-3 py-2 text-[11px] sm:text-xs">
                 <p className="flex items-center gap-1.5 font-semibold text-[#34D399]">
                   <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
                   <span>Special Achievement Unlocked</span>
@@ -254,7 +256,7 @@ export const RewardCelebrationModal: React.FC<RewardCelebrationModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="mt-5 flex h-11 w-full items-center justify-center rounded-md bg-[#E11D48] text-sm font-semibold text-white transition-colors hover:bg-[#BE123C] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E11D48]"
+              className="mt-3 sm:mt-4 md:mt-5 flex h-9 sm:h-10 md:h-11 w-full items-center justify-center rounded-md bg-[#E11D48] text-xs sm:text-sm font-semibold text-white transition-colors hover:bg-[#BE123C] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E11D48]"
             >
               Continue
             </button>

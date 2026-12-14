@@ -54,19 +54,19 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
-      <div className="relative flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-amber-500/30 bg-[#0B0F1A] text-white shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-2.5 sm:p-4 hud-safe-inset">
+      <div className="relative flex max-h-[86dvh] w-full max-w-3xl flex-col overflow-hidden rounded-xl sm:rounded-2xl border border-amber-500/30 bg-[#0B0F1A] text-white shadow-2xl">
         {/* Top Accent Strip */}
-        <div className="h-1 w-full bg-gradient-to-r from-amber-500 via-sky-500 to-amber-400" />
+        <div className="h-1 w-full shrink-0 bg-gradient-to-r from-amber-500 via-sky-500 to-amber-400" />
 
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-white/10 px-6 py-4">
-          <div className="flex items-center gap-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-amber-400/40 bg-amber-500/15 text-amber-400">
-              <User className="h-6 w-6" />
+        <div className="flex shrink-0 items-center justify-between border-b border-white/10 px-4 py-2.5 sm:px-6 sm:py-4">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            <div className="flex h-9 w-9 sm:h-11 sm:w-11 shrink-0 items-center justify-center rounded-xl border border-amber-400/40 bg-amber-500/15 text-amber-400">
+              <User className="h-5 w-5 sm:h-6 sm:w-6" />
             </div>
-            <div>
-              <div className="text-[10px] font-bold uppercase tracking-[0.25em] text-amber-400">
+            <div className="min-w-0">
+              <div className="text-[9px] sm:text-[10px] font-bold uppercase tracking-[0.22em] text-amber-400 truncate">
                 Superbike License & Profile
               </div>
               {editingName ? (
@@ -96,7 +96,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 </div>
               ) : (
                 <div className="flex items-center gap-2">
-                  <h2 className="font-display text-xl font-black uppercase tracking-wide text-white">
+                  <h2 className="font-display text-base sm:text-xl font-black uppercase tracking-wide text-white truncate">
                     {progression.riderName}
                   </h2>
                   <button
@@ -104,7 +104,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                       setDraftName(progression.riderName);
                       setEditingName(true);
                     }}
-                    className="rounded-md border border-white/10 bg-white/5 p-1 text-slate-400 transition hover:border-amber-400/50 hover:text-amber-300 cursor-pointer"
+                    className="rounded-md border border-white/10 bg-white/5 p-1 text-slate-400 transition hover:border-amber-400/50 hover:text-amber-300 cursor-pointer shrink-0"
                     title="Edit Rider Name"
                   >
                     <Edit3 className="h-3.5 w-3.5" />
@@ -116,14 +116,15 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
           <button
             onClick={onClose}
-            className="rounded-lg border border-white/15 bg-white/5 p-2 text-slate-300 transition hover:border-white/30 hover:text-white cursor-pointer"
+            aria-label="Close profile"
+            className="rounded-lg border border-white/15 bg-white/5 p-1.5 sm:p-2 text-slate-300 transition hover:border-white/30 hover:text-white cursor-pointer shrink-0"
           >
-            <X className="h-5 w-5" />
+            <X className="h-4 w-4 sm:h-5 sm:w-5" />
           </button>
         </div>
 
         {/* Scrollable Body */}
-        <div className="flex-1 space-y-5 overflow-y-auto p-6">
+        <div className="flex-1 space-y-3.5 sm:space-y-5 overflow-y-auto p-3.5 sm:p-6">
           {/* Level, XP & Credits Banner */}
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
             <div className="rounded-xl border border-white/10 bg-[#101625] p-4 md:col-span-2">

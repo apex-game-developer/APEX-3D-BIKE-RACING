@@ -405,6 +405,8 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
   const isTouchHud = settings.showTouchControls;
   const layout = useResponsiveHudLayout();
   const isTightLandscape = layout.tier === 'xs' || layout.tier === 'sm';
+  const isCompactSightlineHud =
+    isTouchHud || layout.height <= 500 || layout.width < 1024;
   const compactRpmSegments = 12;
   const compactLitSegments = Math.round(rpmRatio * compactRpmSegments);
 
@@ -493,134 +495,267 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
         className="relative z-10 flex w-full min-w-0 items-start justify-between"
         style={{ gap: isTouchHud ? layout.topGap : 12 }}
       >
-        {/* TOP LEFT: Compact Horizontal Game Information Panel */}
-        <div
-          data-hud-zone="top-info"
-          style={isTouchHud ? { maxWidth: layout.topInfoMaxW } : undefined}
-          className={`hud-glass-panel min-w-0 shrink overflow-hidden ${
-            isTouchHud && isTightLandscape
-              ? 'rounded-lg px-2 py-1'
-              : 'rounded-xl px-2.5 py-1.5 sm:px-3.5 sm:py-2'
-          }`}
-        >
-          <div className="flex items-center gap-1.5 text-[10px] sm:text-[11px] text-slate-300 whitespace-nowrap overflow-hidden">
-            <span className="font-semibold text-white truncate">{modeTitle}</span>
-            {!isTouchHud && (
-              <>
-                <span aria-hidden="true" className="hidden md:inline text-slate-600">
-                  ·
-                </span>
-                <span className="hidden md:inline truncate max-w-[150px] text-slate-300">
-                  {bikeSpec.model}
-                </span>
-                <span
-                  aria-hidden="true"
-                  className="hidden lg:inline text-slate-600"
-                >
-                  ·
-                </span>
-                <span className="hidden lg:inline text-slate-400">
-                  {envInfo.name}
-                </span>
-              </>
-            )}
-            {isTouchHud && !isTightLandscape && (
-              <>
-                <span aria-hidden="true" className="text-slate-600 shrink-0">
-                  ·
-                </span>
-                <span className="truncate text-slate-400">
-                  {bikeSpec.model}
-                </span>
-              </>
-            )}
-            {telemetry.nearMissCombo > 0 && (
-              <>
-                <span aria-hidden="true" className="text-slate-600 shrink-0">
-                  ·
-                </span>
-                <span className="font-mono-tabular font-bold text-[#FBBF24] shrink-0">
-                  ×{telemetry.nearMissCombo}
-                </span>
-              </>
-            )}
-          </div>
-
+        {/* TOP LEFT: Compact Horizontal Game Information Panel + Non-Blocking Side Toast Stack */}
+        <div className="flex min-w-0 shrink flex-col items-start gap-1">
           <div
-            className={`mt-0.5 flex items-center font-mono-tabular whitespace-nowrap ${
-              isTouchHud && isTightLandscape ? 'gap-2' : 'gap-2.5 sm:gap-3.5'
+            data-hud-zone="top-info"
+            style={isTouchHud ? { maxWidth: layout.topInfoMaxW } : undefined}
+            className={`hud-glass-panel min-w-0 shrink overflow-hidden ${
+              isTouchHud && isTightLandscape
+                ? 'rounded-lg px-2 py-1'
+                : 'rounded-xl px-2.5 py-1.5 sm:px-3.5 sm:py-2'
             }`}
           >
-            <div className="flex items-baseline gap-1">
-              <span className="text-[8px] sm:text-[9px] font-medium tracking-wider text-slate-400">
-                SCR
-              </span>
-              <span className="text-xs sm:text-sm font-bold text-white">
-                {telemetry.score.toLocaleString()}
-              </span>
+            <div className="flex items-center gap-1.5 text-[10px] sm:text-[11px] text-slate-300 whitespace-nowrap overflow-hidden">
+              <span className="font-semibold text-white truncate">{modeTitle}</span>
+              {!isTouchHud && (
+                <>
+                  <span aria-hidden="true" className="hidden md:inline text-slate-600">
+                    ·
+                  </span>
+                  <span className="hidden md:inline truncate max-w-[150px] text-slate-300">
+                    {bikeSpec.model}
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className="hidden lg:inline text-slate-600"
+                  >
+                    ·
+                  </span>
+                  <span className="hidden lg:inline text-slate-400">
+                    {envInfo.name}
+                  </span>
+                </>
+              )}
+              {isTouchHud && !isTightLandscape && (
+                <>
+                  <span aria-hidden="true" className="text-slate-600 shrink-0">
+                    ·
+                  </span>
+                  <span className="truncate text-slate-400">
+                    {bikeSpec.model}
+                  </span>
+                </>
+              )}
+              {telemetry.nearMissCombo > 0 && (
+                <>
+                  <span aria-hidden="true" className="text-slate-600 shrink-0">
+                    ·
+                  </span>
+                  <span className="font-mono-tabular font-bold text-[#FBBF24] shrink-0">
+                    ×{telemetry.nearMissCombo}
+                  </span>
+                </>
+              )}
             </div>
-            <span aria-hidden="true" className="h-3 w-px bg-white/12 shrink-0" />
-            <div className="flex items-baseline gap-1">
-              <span className="text-[8px] sm:text-[9px] font-medium tracking-wider text-slate-400">
-                KM
-              </span>
-              <span className="text-xs sm:text-sm font-semibold text-slate-100">
-                {telemetry.distanceKm.toFixed(2)}
-              </span>
-            </div>
-            <span aria-hidden="true" className="h-3 w-px bg-white/12 shrink-0" />
-            <div className="flex items-baseline gap-1">
-              <span className="text-[8px] sm:text-[9px] font-medium tracking-wider text-slate-400">
-                {telemetry.timeRemainingSec !== null ? 'LEFT' : 'TIME'}
-              </span>
-              <span
-                className={`text-xs sm:text-sm font-semibold ${
-                  telemetry.timeRemainingSec !== null &&
-                  telemetry.timeRemainingSec < 15
-                    ? 'text-[#EF4444]'
-                    : 'text-slate-100'
-                }`}
-              >
-                {formatClock(
-                  telemetry.timeRemainingSec ?? telemetry.sessionTimeSec,
-                )}
-              </span>
+
+            <div
+              className={`mt-0.5 flex items-center font-mono-tabular whitespace-nowrap ${
+                isTouchHud && isTightLandscape ? 'gap-2' : 'gap-2.5 sm:gap-3.5'
+              }`}
+            >
+              <div className="flex items-baseline gap-1">
+                <span className="text-[8px] sm:text-[9px] font-medium tracking-wider text-slate-400">
+                  SCR
+                </span>
+                <span className="text-xs sm:text-sm font-bold text-white">
+                  {telemetry.score.toLocaleString()}
+                </span>
+              </div>
+              <span aria-hidden="true" className="h-3 w-px bg-white/12 shrink-0" />
+              <div className="flex items-baseline gap-1">
+                <span className="text-[8px] sm:text-[9px] font-medium tracking-wider text-slate-400">
+                  KM
+                </span>
+                <span className="text-xs sm:text-sm font-semibold text-slate-100">
+                  {telemetry.distanceKm.toFixed(2)}
+                </span>
+              </div>
+              <span aria-hidden="true" className="h-3 w-px bg-white/12 shrink-0" />
+              <div className="flex items-baseline gap-1">
+                <span className="text-[8px] sm:text-[9px] font-medium tracking-wider text-slate-400">
+                  {telemetry.timeRemainingSec !== null ? 'LEFT' : 'TIME'}
+                </span>
+                <span
+                  className={`text-xs sm:text-sm font-semibold ${
+                    telemetry.timeRemainingSec !== null &&
+                    telemetry.timeRemainingSec < 15
+                      ? 'text-[#EF4444]'
+                      : 'text-slate-100'
+                  }`}
+                >
+                  {formatClock(
+                    telemetry.timeRemainingSec ?? telemetry.sessionTimeSec,
+                  )}
+                </span>
+              </div>
             </div>
           </div>
 
-          {/* Fallback compact single-line mission strip inside Top-Left only when center column is hidden */}
-          {isTouchHud &&
-            !layout.showTopCenterSeparate &&
-            trackedHudMission &&
-            !telemetry.modeObjectiveText &&
-            !mission &&
-            !policeChase && (
-              <div className="mt-1 flex items-center gap-1.5 border-t border-white/10 pt-1 text-[9px]">
-                <span className="truncate font-medium text-slate-200 max-w-[96px]">
-                  {trackedHudMission.mission.title}
-                </span>
-                <div className="h-1 flex-1 min-w-[36px] overflow-hidden rounded-full bg-white/12">
+          {/* Non-Blocking Left-Edge Mission, Achievement & Callout Stack (Keeps Center Road Sightline Clear) */}
+          <div
+            data-hud-zone="top-left-toasts"
+            className="pointer-events-none flex w-full max-w-[196px] sm:max-w-[238px] flex-col items-start gap-1"
+          >
+            {isCompactSightlineHud && !policeChase && (
+              <>
+                {mission ? (
+                  <div className="w-full rounded-md border border-[#F59E0B]/40 bg-[#090C13]/88 px-2 py-1">
+                    <div className="flex items-center justify-between gap-1.5 text-[9px] sm:text-[10px]">
+                      <span className="font-semibold text-[#FBBF24] truncate">
+                        {mission.title}
+                      </span>
+                      <span className="font-mono-tabular text-white shrink-0">
+                        {mission.unit === 'km'
+                          ? mission.currentValue.toFixed(2)
+                          : mission.currentValue}
+                        /{mission.targetValue} {mission.unit}
+                      </span>
+                    </div>
+                    <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-white/10">
+                      <div
+                        className="h-full bg-[#F59E0B] transition-all duration-150"
+                        style={{
+                          width: `${Math.round(mission.progressRatio * 100)}%`,
+                        }}
+                      />
+                    </div>
+                    {mission.maxCollisions !== null && (
+                      <p className="mt-0.5 text-[8px] text-slate-400 font-mono-tabular">
+                        Hits: {mission.collisions}/{mission.maxCollisions} max
+                      </p>
+                    )}
+                  </div>
+                ) : telemetry.modeObjectiveText ? (
+                  <div className="w-full rounded-md border border-[#38BDF8]/45 bg-[#090C13]/88 px-2 py-1">
+                    <div className="flex items-center justify-between gap-1.5 text-[9px] sm:text-[10px]">
+                      <span className="flex items-center gap-1 font-semibold text-[#7DD3FC] truncate">
+                        <Zap className="h-2.5 w-2.5 shrink-0 text-[#F59E0B]" />
+                        <span className="truncate">{modeTitle}</span>
+                      </span>
+                      {telemetry.modeProgressRatio !== null && (
+                        <span className="font-mono-tabular text-white shrink-0">
+                          {Math.round(telemetry.modeProgressRatio * 100)}%
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-0.5 font-mono-tabular text-[9px] font-medium text-white truncate">
+                      {telemetry.modeObjectiveText}
+                    </p>
+                    {telemetry.modeProgressRatio !== null && (
+                      <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-white/10">
+                        <div
+                          className="h-full bg-[#38BDF8] transition-[width] duration-150"
+                          style={{
+                            width: `${Math.round(telemetry.modeProgressRatio * 100)}%`,
+                          }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                ) : trackedHudMission ? (
                   <div
-                    className={`h-full ${
-                      trackedHudMission.completed ? 'bg-[#10B981]' : 'bg-[#38BDF8]'
+                    className={`w-full rounded-md border bg-[#090C13]/86 px-2 py-1 ${
+                      trackedHudMission.completed
+                        ? 'border-[#10B981]/50'
+                        : 'border-white/14'
                     }`}
-                    style={{
-                      width: `${Math.round(trackedHudMission.progressRatio * 100)}%`,
-                    }}
-                  />
-                </div>
-                <span className="font-mono-tabular text-[#FBBF24] shrink-0">
-                  +
-                  {(
-                    trackedHudMission.mission.rewardCredits +
-                    trackedHudMission.mission.difficultyBonusCredits
-                  ).toLocaleString()}
-                </span>
-              </div>
+                  >
+                    <div className="flex items-center justify-between gap-1.5 text-[9px]">
+                      <span className="flex items-center gap-1 font-semibold text-white truncate">
+                        <Target
+                          className={`h-2.5 w-2.5 shrink-0 ${
+                            trackedHudMission.completed
+                              ? 'text-[#10B981]'
+                              : 'text-[#F59E0B]'
+                          }`}
+                        />
+                        <span className="truncate">
+                          {trackedHudMission.mission.title}
+                        </span>
+                      </span>
+                      <span className="font-mono-tabular text-[#F59E0B] font-semibold shrink-0">
+                        +
+                        {(
+                          trackedHudMission.mission.rewardCredits +
+                          trackedHudMission.mission.difficultyBonusCredits
+                        ).toLocaleString()}
+                      </span>
+                    </div>
+                    <div className="mt-1 flex items-center gap-1.5">
+                      <div className="h-1 flex-1 overflow-hidden rounded-full bg-white/10">
+                        <div
+                          className={`h-full transition-[width] duration-150 ${
+                            trackedHudMission.completed
+                              ? 'bg-[#10B981]'
+                              : 'bg-[#F59E0B]'
+                          }`}
+                          style={{
+                            width: `${Math.round(trackedHudMission.progressRatio * 100)}%`,
+                          }}
+                        />
+                      </div>
+                      <span
+                        className={`text-[8px] font-mono-tabular shrink-0 ${
+                          trackedHudMission.completed
+                            ? 'text-[#34D399]'
+                            : 'text-slate-300'
+                        }`}
+                      >
+                        {trackedHudMission.completed
+                          ? 'Done'
+                          : `${formatMissionValue(trackedHudMission.currentValue, trackedHudMission.mission.unit)}/${trackedHudMission.mission.targetValue}${trackedHudMission.mission.unit}`}
+                      </span>
+                    </div>
+                  </div>
+                ) : null}
+              </>
             )}
+
+            {/* Live Mission / Daily / Achievement Completion Toast (Side-Anchored, Non-Blocking) */}
+            <AnimatePresence>
+              {liveNotification && !telemetry.isPaused && (
+                <motion.div
+                  key={liveNotification.id}
+                  initial={{ opacity: 0, x: -12, scale: 0.96 }}
+                  animate={{ opacity: 1, x: 0, scale: 1 }}
+                  exit={{ opacity: 0, x: -10, scale: 0.96 }}
+                  transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+                  className="flex max-w-full items-center gap-1.5 sm:gap-2 rounded-md border border-[#10B981]/55 bg-[#0A1A15]/95 px-2 py-1 sm:px-3 sm:py-1.5 text-[10px] sm:text-xs shadow-lg"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0 text-[#34D399]" />
+                  <div className="min-w-0">
+                    <p className="font-display font-semibold text-white leading-tight truncate">
+                      {liveNotification.title}
+                    </p>
+                    <p className="text-[9px] sm:text-[10px] text-[#A7F3D0] font-mono-tabular truncate">
+                      {liveNotification.subtitle} · {liveNotification.rewardText}
+                    </p>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            {/* Compact Mobile Wheelie & Near-Miss Callout Chips (Out of Center Road Sightline) */}
+            {isCompactSightlineHud &&
+              (telemetry.isWheelie || telemetry.nearMissCombo > 0) && (
+                <div className="flex flex-wrap items-center gap-1">
+                  {telemetry.isWheelie && (
+                    <div className="rounded border border-[#E11D48]/60 bg-[#220A12]/90 px-1.5 py-0.5 text-[9px] sm:text-[10px] font-semibold text-[#FDA4AF] font-mono-tabular whitespace-nowrap">
+                      Wheelie {Math.round(telemetry.wheelieAngleDeg)}°
+                    </div>
+                  )}
+                  {telemetry.nearMissCombo > 0 && (
+                    <div className="rounded border border-[#F59E0B]/45 bg-[#1B1408]/90 px-1.5 py-0.5 text-[9px] sm:text-[10px] font-semibold text-[#FBBF24] font-mono-tabular whitespace-nowrap">
+                      Near Miss ×{telemetry.nearMissCombo}
+                    </div>
+                  )}
+                </div>
+              )}
+          </div>
         </div>
 
-        {/* Center Objective Tracker & Dynamic Notifications (Non-Obstructive Top Edge, Boundary-Clamped) */}
+        {/* Center Objective Tracker & Urgent Top-Edge Warnings (Clear Sightline on Mobile) */}
         <div
           data-hud-zone="top-center"
           style={
@@ -628,17 +763,27 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
               ? { maxWidth: layout.topCenterMaxW, width: layout.topCenterMaxW }
               : undefined
           }
-          className="flex min-w-0 shrink flex-col items-center gap-1"
+          className="pointer-events-none flex min-w-0 shrink flex-col items-center gap-1"
         >
           {policeChase ? (
-            <div className="w-full max-w-[270px] rounded-lg border border-[#3B82F6]/45 bg-[#090C13]/92 px-2.5 py-1.5">
-              <div className="flex items-center justify-between gap-2 text-[10px] font-mono-tabular">
-                <span className="flex items-center gap-1.5 font-semibold text-white">
-                  <Siren className="h-3.5 w-3.5 text-[#EF4444]" />
+            <div
+              className={`w-full rounded-lg border border-[#3B82F6]/45 bg-[#090C13]/90 ${
+                isCompactSightlineHud
+                  ? 'max-w-[205px] px-2 py-1'
+                  : 'max-w-[270px] px-2.5 py-1.5'
+              }`}
+            >
+              <div
+                className={`flex items-center justify-between gap-1.5 font-mono-tabular ${
+                  isCompactSightlineHud ? 'text-[9px]' : 'text-[10px]'
+                }`}
+              >
+                <span className="flex items-center gap-1 font-semibold text-white">
+                  <Siren className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-[#EF4444]" />
                   <span>WANTED L{policeChase.wantedLevel}</span>
                 </span>
                 <span
-                  className={`font-semibold ${
+                  className={`font-semibold truncate ${
                     policeChase.status === 'busted-warning' ||
                     policeChase.status === 'closing'
                       ? 'text-[#FCA5A5]'
@@ -649,21 +794,29 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
                 >
                   {policeStatusLabel}
                 </span>
-                <span className="text-slate-300">
-                  {policeChase.pursuingCount}{' '}
-                  {policeChase.pursuingCount === 1 ? 'Unit' : 'Units'}
-                </span>
+                {!isCompactSightlineHud && (
+                  <span className="text-slate-300 shrink-0">
+                    {policeChase.pursuingCount}{' '}
+                    {policeChase.pursuingCount === 1 ? 'Unit' : 'Units'}
+                  </span>
+                )}
               </div>
 
               {/* 5-Level Wanted Meter */}
-              <div className="mt-1.5 grid grid-cols-5 gap-1">
+              <div
+                className={`grid grid-cols-5 gap-1 ${
+                  isCompactSightlineHud ? 'mt-1' : 'mt-1.5'
+                }`}
+              >
                 {[1, 2, 3, 4, 5].map((lvl) => {
                   const active = lvl <= policeChase.wantedLevel;
                   const unlockedByDiff = lvl <= policeChase.maxWantedLevel;
                   return (
                     <div
                       key={lvl}
-                      className={`h-1.5 rounded-[1px] ${
+                      className={`${
+                        isCompactSightlineHud ? 'h-1' : 'h-1.5'
+                      } rounded-[1px] ${
                         active
                           ? lvl % 2 === 1
                             ? 'bg-[#EF4444]'
@@ -678,13 +831,21 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
               </div>
 
               {/* Escape Progress Bar & Remaining Distance */}
-              <div className="mt-2 flex items-center justify-between text-[10px] font-mono-tabular">
-                <span className="text-slate-400">ESCAPE PROGRESS</span>
+              <div
+                className={`flex items-center justify-between font-mono-tabular ${
+                  isCompactSightlineHud ? 'mt-1 text-[8px]' : 'mt-2 text-[10px]'
+                }`}
+              >
+                <span className="text-slate-400">ESCAPE</span>
                 <span className="font-semibold text-white">
                   {policeChase.remainingDistanceKm.toFixed(2)} km left
                 </span>
               </div>
-              <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+              <div
+                className={`mt-0.5 w-full overflow-hidden rounded-full bg-white/10 ${
+                  isCompactSightlineHud ? 'h-1' : 'h-1.5'
+                }`}
+              >
                 <div
                   className="h-full bg-[#3B82F6] transition-[width] duration-150"
                   style={{
@@ -693,67 +854,76 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
                 />
               </div>
 
-              {/* Optional Secondary Objective Indicators */}
-              {(policeChase.speedTargetKmh !== null ||
-                policeChase.targetDurationSec > 0 ||
-                policeChase.maxCollisions !== null) && (
-                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono-tabular text-slate-300">
-                  {policeChase.speedTargetKmh !== null && (
-                    <span
-                      className={
-                        policeChase.speedTargetMet
-                          ? 'text-[#34D399]'
-                          : 'text-[#FBBF24]'
-                      }
-                    >
-                      {policeChase.speedTargetMet ? '✓ ' : ''}
-                      {Math.round(policeChase.speedTargetKmh * unitFactor)}{' '}
-                      {unitLabel}
-                    </span>
-                  )}
-                  {policeChase.targetDurationSec > 0 && (
-                    <span
-                      className={
-                        policeChase.survivalElapsedSec >=
-                        policeChase.targetDurationSec
-                          ? 'text-[#34D399]'
-                          : 'text-slate-300'
-                      }
-                    >
-                      {Math.min(
-                        Math.floor(policeChase.survivalElapsedSec),
-                        policeChase.targetDurationSec,
-                      )}
-                      /{policeChase.targetDurationSec}s
-                    </span>
-                  )}
-                  {policeChase.maxCollisions !== null && (
-                    <span
-                      className={
-                        policeChase.collisions >= policeChase.maxCollisions
-                          ? 'text-[#FCA5A5]'
-                          : 'text-slate-300'
-                      }
-                    >
-                      Hits {policeChase.collisions}/{policeChase.maxCollisions}
-                    </span>
-                  )}
-                </div>
-              )}
+              {/* Optional Secondary Objective Indicators (Desktop) */}
+              {!isCompactSightlineHud &&
+                (policeChase.speedTargetKmh !== null ||
+                  policeChase.targetDurationSec > 0 ||
+                  policeChase.maxCollisions !== null) && (
+                  <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono-tabular text-slate-300">
+                    {policeChase.speedTargetKmh !== null && (
+                      <span
+                        className={
+                          policeChase.speedTargetMet
+                            ? 'text-[#34D399]'
+                            : 'text-[#FBBF24]'
+                        }
+                      >
+                        {policeChase.speedTargetMet ? '✓ ' : ''}
+                        {Math.round(policeChase.speedTargetKmh * unitFactor)}{' '}
+                        {unitLabel}
+                      </span>
+                    )}
+                    {policeChase.targetDurationSec > 0 && (
+                      <span
+                        className={
+                          policeChase.survivalElapsedSec >=
+                          policeChase.targetDurationSec
+                            ? 'text-[#34D399]'
+                            : 'text-slate-300'
+                        }
+                      >
+                        {Math.min(
+                          Math.floor(policeChase.survivalElapsedSec),
+                          policeChase.targetDurationSec,
+                        )}
+                        /{policeChase.targetDurationSec}s
+                      </span>
+                    )}
+                    {policeChase.maxCollisions !== null && (
+                      <span
+                        className={
+                          policeChase.collisions >= policeChase.maxCollisions
+                            ? 'text-[#FCA5A5]'
+                            : 'text-slate-300'
+                        }
+                      >
+                        Hits {policeChase.collisions}/{policeChase.maxCollisions}
+                      </span>
+                    )}
+                  </div>
+                )}
 
               {/* Busted Risk Warning Bar */}
               {policeChase.bustedProgress > 0.02 && (
-                <div className="mt-2 border-t border-white/10 pt-1.5">
-                  <div className="flex items-center justify-between text-[10px] font-semibold text-[#FCA5A5]">
+                <div
+                  className={`border-t border-white/10 ${
+                    isCompactSightlineHud ? 'mt-1 pt-1' : 'mt-2 pt-1.5'
+                  }`}
+                >
+                  <div
+                    className={`flex items-center justify-between font-semibold text-[#FCA5A5] ${
+                      isCompactSightlineHud ? 'text-[8px]' : 'text-[10px]'
+                    }`}
+                  >
                     <span className="flex items-center gap-1">
-                      <ShieldAlert className="h-3 w-3 text-[#EF4444]" />
+                      <ShieldAlert className="h-2.5 w-2.5 sm:h-3 sm:w-3 text-[#EF4444]" />
                       BUSTED RISK
                     </span>
                     <span className="font-mono-tabular">
                       {Math.round(policeChase.bustedProgress * 100)}%
                     </span>
                   </div>
-                  <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                  <div className="mt-0.5 h-1 w-full overflow-hidden rounded-full bg-white/10">
                     <div
                       className="h-full bg-[#EF4444]"
                       style={{
@@ -764,61 +934,60 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
                 </div>
               )}
             </div>
-          ) : mission ? (
-            <div className="w-full max-w-[256px] rounded-lg border border-[#F59E0B]/40 bg-[#090C13]/90 px-2.5 py-1.5">
-              <div className="flex items-center justify-between gap-1.5 text-[10px] sm:text-[11px]">
-                <span className="font-semibold text-[#FBBF24] truncate">
-                  {mission.title}
-                </span>
-                <span className="font-mono-tabular text-white shrink-0">
-                  {mission.unit === 'km'
-                    ? mission.currentValue.toFixed(2)
-                    : mission.currentValue}
-                  /{mission.targetValue} {mission.unit}
-                </span>
-              </div>
-              <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
-                <div
-                  className="h-full bg-[#F59E0B] transition-all duration-150"
-                  style={{ width: `${Math.round(mission.progressRatio * 100)}%` }}
-                />
-              </div>
-              {mission.maxCollisions !== null && (
-                <p className="mt-0.5 text-[9px] text-slate-400 font-mono-tabular">
-                  Hits: {mission.collisions}/{mission.maxCollisions} max
-                </p>
-              )}
-            </div>
-          ) : telemetry.modeObjectiveText ? (
-            <div className="w-full max-w-[264px] rounded-lg border border-[#38BDF8]/45 bg-[#090C13]/90 px-2.5 py-1.5">
-              <div className="flex items-center justify-between gap-1.5 text-[10px] sm:text-[11px]">
-                <span className="flex items-center gap-1 font-semibold text-[#7DD3FC] truncate">
-                  <Zap className="h-3 w-3 shrink-0 text-[#F59E0B]" />
-                  <span className="truncate">{modeTitle}</span>
-                </span>
-                {telemetry.modeProgressRatio !== null && (
-                  <span className="font-mono-tabular text-white shrink-0">
-                    {Math.round(telemetry.modeProgressRatio * 100)}%
+          ) : !isCompactSightlineHud ? (
+            mission ? (
+              <div className="w-full max-w-[256px] rounded-lg border border-[#F59E0B]/40 bg-[#090C13]/90 px-2.5 py-1.5">
+                <div className="flex items-center justify-between gap-1.5 text-[10px] sm:text-[11px]">
+                  <span className="font-semibold text-[#FBBF24] truncate">
+                    {mission.title}
                   </span>
-                )}
-              </div>
-              <p className="mt-0.5 font-mono-tabular text-[10px] font-medium text-white truncate">
-                {telemetry.modeObjectiveText}
-              </p>
-              {telemetry.modeProgressRatio !== null && (
-                <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-white/10">
+                  <span className="font-mono-tabular text-white shrink-0">
+                    {mission.unit === 'km'
+                      ? mission.currentValue.toFixed(2)
+                      : mission.currentValue}
+                    /{mission.targetValue} {mission.unit}
+                  </span>
+                </div>
+                <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
                   <div
-                    className="h-full bg-[#38BDF8] transition-[width] duration-150"
-                    style={{
-                      width: `${Math.round(telemetry.modeProgressRatio * 100)}%`,
-                    }}
+                    className="h-full bg-[#F59E0B] transition-all duration-150"
+                    style={{ width: `${Math.round(mission.progressRatio * 100)}%` }}
                   />
                 </div>
-              )}
-            </div>
-          ) : (
-            trackedHudMission &&
-            (!isTouchHud || layout.showTopCenterSeparate) && (
+                {mission.maxCollisions !== null && (
+                  <p className="mt-0.5 text-[9px] text-slate-400 font-mono-tabular">
+                    Hits: {mission.collisions}/{mission.maxCollisions} max
+                  </p>
+                )}
+              </div>
+            ) : telemetry.modeObjectiveText ? (
+              <div className="w-full max-w-[264px] rounded-lg border border-[#38BDF8]/45 bg-[#090C13]/90 px-2.5 py-1.5">
+                <div className="flex items-center justify-between gap-1.5 text-[10px] sm:text-[11px]">
+                  <span className="flex items-center gap-1 font-semibold text-[#7DD3FC] truncate">
+                    <Zap className="h-3 w-3 shrink-0 text-[#F59E0B]" />
+                    <span className="truncate">{modeTitle}</span>
+                  </span>
+                  {telemetry.modeProgressRatio !== null && (
+                    <span className="font-mono-tabular text-white shrink-0">
+                      {Math.round(telemetry.modeProgressRatio * 100)}%
+                    </span>
+                  )}
+                </div>
+                <p className="mt-0.5 font-mono-tabular text-[10px] font-medium text-white truncate">
+                  {telemetry.modeObjectiveText}
+                </p>
+                {telemetry.modeProgressRatio !== null && (
+                  <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-white/10">
+                    <div
+                      className="h-full bg-[#38BDF8] transition-[width] duration-150"
+                      style={{
+                        width: `${Math.round(telemetry.modeProgressRatio * 100)}%`,
+                      }}
+                    />
+                  </div>
+                )}
+              </div>
+            ) : trackedHudMission ? (
               <div
                 className={`w-full max-w-[256px] rounded-lg border bg-[#090C13]/88 px-2.5 py-1.5 ${
                   trackedHudMission.completed
@@ -877,55 +1046,46 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
                   </span>
                 </div>
               </div>
-            )
-          )}
-
-          {/* Live Mission / Daily / Achievement Completion Toast */}
-          <AnimatePresence>
-            {liveNotification && !telemetry.isPaused && (
-              <motion.div
-                key={liveNotification.id}
-                initial={{ opacity: 0, y: -12, scale: 0.96 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: -8, scale: 0.96 }}
-                transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-                className="flex items-center gap-2.5 rounded-md border border-[#10B981]/55 bg-[#0A1A15]/95 px-3.5 py-2 text-xs shadow-lg"
-              >
-                <CheckCircle2 className="h-4 w-4 shrink-0 text-[#34D399]" />
-                <div className="min-w-0">
-                  <p className="font-display font-semibold text-white leading-tight">
-                    {liveNotification.title}
-                  </p>
-                  <p className="text-[10px] text-[#A7F3D0] font-mono-tabular">
-                    {liveNotification.subtitle} · {liveNotification.rewardText}
-                  </p>
-                </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
+            ) : null
+          ) : null}
 
           {policeChase?.warningBanner && !telemetry.isPaused && (
-            <div className="flex items-center gap-2 rounded-md border border-[#3B82F6]/55 bg-[#0A1324]/92 px-3 py-1 text-[11px] font-semibold text-[#BFDBFE]">
-              <Siren className="h-3.5 w-3.5 text-[#EF4444]" />
-              <span>{policeChase.warningBanner}</span>
+            <div className="flex items-center gap-1.5 rounded-md border border-[#3B82F6]/55 bg-[#0A1324]/92 px-2.5 py-0.5 text-[10px] sm:text-[11px] font-semibold text-[#BFDBFE]">
+              <Siren className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-[#EF4444]" />
+              <span className="truncate">{policeChase.warningBanner}</span>
             </div>
           )}
 
-          {telemetry.collisionWarning && (
-            <div className="flex items-center gap-2 rounded-md border border-[#EF4444]/60 bg-[#1F0B10]/92 px-3 py-1 text-xs font-semibold text-[#FCA5A5]">
-              <AlertTriangle className="h-3.5 w-3.5 text-[#EF4444]" />
-              <span>Traffic Ahead</span>
-            </div>
-          )}
-          {telemetry.isWheelie && (
-            <div className="rounded-md border border-[#E11D48]/60 bg-[#220A12]/90 px-3 py-1 text-xs font-semibold text-[#FDA4AF] font-mono-tabular">
-              Wheelie {Math.round(telemetry.wheelieAngleDeg)}° · +Bonus
-            </div>
-          )}
-          {telemetry.nearMissCombo > 0 && (
-            <div className="rounded-md border border-[#F59E0B]/45 bg-[#1B1408]/90 px-3 py-1 text-xs font-semibold text-[#FBBF24] font-mono-tabular">
-              Near Miss ×{telemetry.nearMissCombo}
-            </div>
+          {isCompactSightlineHud ? (
+            telemetry.collisionWarning && (
+              <div className="flex items-center gap-1.5 rounded-md border border-[#EF4444]/60 bg-[#1F0B10]/90 px-2 py-0.5 text-[10px] font-semibold text-[#FCA5A5]">
+                <AlertTriangle className="h-3 w-3 text-[#EF4444]" />
+                <span>Traffic Ahead</span>
+              </div>
+            )
+          ) : (
+            (telemetry.collisionWarning ||
+              telemetry.isWheelie ||
+              telemetry.nearMissCombo > 0) && (
+              <div className="flex flex-wrap items-center justify-center gap-1.5">
+                {telemetry.collisionWarning && (
+                  <div className="flex items-center gap-1.5 rounded-md border border-[#EF4444]/60 bg-[#1F0B10]/92 px-2.5 py-1 text-xs font-semibold text-[#FCA5A5]">
+                    <AlertTriangle className="h-3.5 w-3.5 text-[#EF4444]" />
+                    <span>Traffic Ahead</span>
+                  </div>
+                )}
+                {telemetry.isWheelie && (
+                  <div className="rounded-md border border-[#E11D48]/60 bg-[#220A12]/90 px-2.5 py-1 text-xs font-semibold text-[#FDA4AF] font-mono-tabular">
+                    Wheelie {Math.round(telemetry.wheelieAngleDeg)}° · +Bonus
+                  </div>
+                )}
+                {telemetry.nearMissCombo > 0 && (
+                  <div className="rounded-md border border-[#F59E0B]/45 bg-[#1B1408]/90 px-2.5 py-1 text-xs font-semibold text-[#FBBF24] font-mono-tabular">
+                    Near Miss ×{telemetry.nearMissCombo}
+                  </div>
+                )}
+              </div>
+            )
           )}
         </div>
 
@@ -1813,43 +1973,43 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
 
       {/* Pause Modal (Responsive for short landscape phones and desktop) */}
       {telemetry.isPaused && !runSummary && (
-        <div className="pointer-events-auto fixed inset-0 z-30 flex items-center justify-center bg-black/75 p-3 sm:p-4">
-          <div className="max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-xl border border-white/14 bg-[#0D1119] p-4 sm:p-6">
+        <div className="pointer-events-auto fixed inset-0 z-30 flex items-center justify-center bg-black/75 p-2.5 sm:p-4 hud-safe-inset">
+          <div className="max-h-[86dvh] w-full max-w-md overflow-y-auto rounded-xl border border-white/14 bg-[#0D1119] p-3.5 sm:p-5">
             <div className="flex items-baseline justify-between gap-2">
-              <h2 className="font-display text-xl sm:text-2xl font-bold text-white">
+              <h2 className="font-display text-lg sm:text-2xl font-bold text-white">
                 Session Paused
               </h2>
               <span className="font-mono-tabular text-[11px] text-slate-400 shrink-0">
                 {telemetry.distanceKm.toFixed(2)} km
               </span>
             </div>
-            <p className="mt-0.5 text-xs text-slate-400">
+            <p className="mt-0.5 text-[11px] sm:text-xs text-slate-400">
               {modeTitle} · {envInfo.name}
             </p>
-            <div className="mt-2.5 rounded-md border border-white/10 bg-[#121722] px-3 py-2">
-              <p className="font-display text-sm font-semibold text-white">
+            <div className="mt-2 rounded-md border border-white/10 bg-[#121722] px-2.5 py-1.5 sm:px-3 sm:py-2">
+              <p className="font-display text-xs sm:text-sm font-semibold text-white">
                 {bikeSpec.model}
               </p>
-              <p className="mt-0.5 text-[11px] text-slate-400 font-mono-tabular">
+              <p className="mt-0.5 text-[10px] sm:text-[11px] text-slate-400 font-mono-tabular">
                 {bikeSpec.bikeClass} · {bikeSpec.engineConfig} · {perf.horsepower} HP ·{' '}
                 {ratedTopSpeed} {unitLabel}
               </p>
             </div>
 
-            <div className="mt-4 grid grid-cols-1 gap-2 sm:gap-2.5">
+            <div className="mt-3 sm:mt-4 grid grid-cols-1 gap-1.5 sm:gap-2.5">
               <button
                 type="button"
                 onClick={onTogglePause}
-                className="flex h-10 sm:h-11 items-center justify-center gap-2 rounded-md bg-[#E11D48] text-sm font-semibold text-white hover:bg-[#BE123C]"
+                className="flex h-9 sm:h-11 items-center justify-center gap-2 rounded-md bg-[#E11D48] text-xs sm:text-sm font-semibold text-white hover:bg-[#BE123C]"
               >
-                <Play className="h-4 w-4 fill-current" />
+                <Play className="h-3.5 w-3.5 sm:h-4 sm:w-4 fill-current" />
                 <span>Resume Ride</span>
               </button>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 gap-1.5 sm:gap-2">
                 <button
                   type="button"
                   onClick={onRestartRun}
-                  className="flex h-10 items-center justify-center gap-1.5 rounded-md border border-white/12 bg-[#141A26] text-xs sm:text-sm font-medium text-slate-100 hover:bg-[#1C2434] whitespace-nowrap"
+                  className="flex h-9 sm:h-10 items-center justify-center gap-1.5 rounded-md border border-white/12 bg-[#141A26] text-xs sm:text-sm font-medium text-slate-100 hover:bg-[#1C2434] whitespace-nowrap"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                   <span>Restart</span>
@@ -1858,7 +2018,7 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
                   <button
                     type="button"
                     onClick={onFinishAndSave}
-                    className="flex h-10 items-center justify-center gap-1.5 rounded-md border border-white/12 bg-[#141A26] text-xs sm:text-sm font-medium text-slate-100 hover:bg-[#1C2434] whitespace-nowrap"
+                    className="flex h-9 sm:h-10 items-center justify-center gap-1.5 rounded-md border border-white/12 bg-[#141A26] text-xs sm:text-sm font-medium text-slate-100 hover:bg-[#1C2434] whitespace-nowrap"
                   >
                     <Flag className="h-3.5 w-3.5" />
                     <span>Finish &amp; Claim</span>
@@ -1869,7 +2029,7 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
                     onClick={
                       mode === 'police-chase' ? onOpenPoliceChase : onOpenCareer
                     }
-                    className="flex h-10 items-center justify-center rounded-md border border-white/12 bg-[#141A26] text-xs sm:text-sm font-medium text-slate-200 hover:bg-[#1C2434] whitespace-nowrap"
+                    className="flex h-9 sm:h-10 items-center justify-center rounded-md border border-white/12 bg-[#141A26] text-xs sm:text-sm font-medium text-slate-200 hover:bg-[#1C2434] whitespace-nowrap"
                   >
                     {mode === 'police-chase' ? 'Chase Hub' : 'Career Hub'}
                   </button>
@@ -1879,7 +2039,7 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
                 <button
                   type="button"
                   onClick={onReturnToMenu}
-                  className="h-9 rounded-md text-xs font-medium text-slate-400 hover:text-white"
+                  className="h-8 sm:h-9 rounded-md text-xs font-medium text-slate-400 hover:text-white"
                 >
                   Exit to Main Menu
                 </button>
@@ -1889,11 +2049,11 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
         </div>
       )}
 
-      {/* Run Summary Modal */}
+      {/* Run Summary Modal (Mobile-Safe Compact Landscape Dialog) */}
       {runSummary && (
-        <div className="pointer-events-auto fixed inset-0 z-30 flex items-center justify-center bg-black/78 p-4">
-          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-lg border border-white/14 bg-[#0D1119] p-6">
-            <p className="text-xs font-medium tracking-wider text-[#F59E0B] uppercase">
+        <div className="pointer-events-auto fixed inset-0 z-30 flex items-center justify-center bg-black/78 p-2.5 sm:p-4 hud-safe-inset">
+          <div className="max-h-[86dvh] w-full max-w-md overflow-y-auto rounded-xl border border-white/14 bg-[#0D1119] p-3.5 sm:p-5 md:p-6">
+            <p className="text-[10px] sm:text-xs font-medium tracking-wider text-[#F59E0B] uppercase truncate">
               {runSummary.policeChallengeTitle
                 ? `Police Chase · ${runSummary.policeChallengeTitle}${
                     runSummary.policeDifficulty
@@ -1906,27 +2066,27 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
             </p>
 
             <div className="mt-1 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+              <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
                 {runSummary.policeChallengeId ? (
                   runSummary.policeEscaped ? (
-                    <CheckCircle2 className="h-6 w-6 text-[#10B981]" />
+                    <CheckCircle2 className="h-5 w-5 sm:h-6 sm:w-6 shrink-0 text-[#10B981]" />
                   ) : (
-                    <XCircle className="h-6 w-6 text-[#EF4444]" />
+                    <XCircle className="h-5 w-5 sm:h-6 sm:w-6 shrink-0 text-[#EF4444]" />
                   )
                 ) : runSummary.missionId ? (
                   runSummary.missionSucceeded ? (
-                    <CheckCircle2 className="h-6 w-6 text-[#10B981]" />
+                    <CheckCircle2 className="h-5 w-5 sm:h-6 sm:w-6 shrink-0 text-[#10B981]" />
                   ) : (
-                    <XCircle className="h-6 w-6 text-[#EF4444]" />
+                    <XCircle className="h-5 w-5 sm:h-6 sm:w-6 shrink-0 text-[#EF4444]" />
                   )
                 ) : typeof runSummary.modeChallengeSucceeded === 'boolean' ? (
                   runSummary.modeChallengeSucceeded ? (
-                    <CheckCircle2 className="h-6 w-6 text-[#10B981]" />
+                    <CheckCircle2 className="h-5 w-5 sm:h-6 sm:w-6 shrink-0 text-[#10B981]" />
                   ) : (
-                    <XCircle className="h-6 w-6 text-[#EF4444]" />
+                    <XCircle className="h-5 w-5 sm:h-6 sm:w-6 shrink-0 text-[#EF4444]" />
                   )
                 ) : null}
-                <h2 className="font-display text-2xl font-bold text-white">
+                <h2 className="font-display text-lg sm:text-2xl font-bold text-white leading-tight truncate">
                   {runSummary.policeChallengeId
                     ? runSummary.policeEscaped
                       ? 'Pursuit Evaded — Escaped'
@@ -1945,7 +2105,7 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
 
               {runSummary.medalEarned && (
                 <span
-                  className={`flex items-center gap-1 rounded border px-2 py-1 text-xs font-bold uppercase tracking-wider shrink-0 ${
+                  className={`flex items-center gap-1 rounded border px-1.5 py-0.5 sm:px-2 sm:py-1 text-[10px] sm:text-xs font-bold uppercase tracking-wider shrink-0 ${
                     runSummary.medalEarned === 'gold'
                       ? 'border-amber-400/60 bg-amber-500/20 text-amber-300'
                       : runSummary.medalEarned === 'silver'
@@ -1953,62 +2113,62 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
                         : 'border-orange-500/50 bg-orange-500/20 text-orange-300'
                   }`}
                 >
-                  <Medal className="h-3.5 w-3.5" />
+                  <Medal className="h-3 w-3 sm:h-3.5 sm:w-3.5" />
                   <span>{runSummary.medalEarned}</span>
                 </span>
               )}
             </div>
 
             {runSummary.modeChallengeSummary && (
-              <p className="mt-1.5 text-xs text-slate-300">
+              <p className="mt-1 text-[11px] sm:text-xs text-slate-300">
                 {runSummary.modeChallengeSummary}
               </p>
             )}
 
-            <div className="mt-4 grid grid-cols-2 gap-3 border-y border-white/10 py-4 font-mono-tabular">
+            <div className="mt-2.5 sm:mt-4 grid grid-cols-2 gap-2 sm:gap-3 border-y border-white/10 py-2.5 sm:py-4 font-mono-tabular">
               <div>
-                <span className="text-xs text-slate-400">Final Score</span>
-                <p className="mt-0.5 text-xl font-bold text-white">
+                <span className="text-[10px] sm:text-xs text-slate-400">Final Score</span>
+                <p className="mt-0.5 text-base sm:text-xl font-bold text-white">
                   {runSummary.score.toLocaleString()}
                 </p>
                 {runSummary.isNewBestScore && (
-                  <span className="text-[11px] text-[#F59E0B]">New Record</span>
+                  <span className="text-[10px] sm:text-[11px] text-[#F59E0B]">New Record</span>
                 )}
               </div>
               <div>
-                <span className="text-xs text-slate-400">Top Velocity</span>
-                <p className="mt-0.5 text-xl font-bold text-white">
+                <span className="text-[10px] sm:text-xs text-slate-400">Top Velocity</span>
+                <p className="mt-0.5 text-base sm:text-xl font-bold text-white">
                   {Math.round(runSummary.topSpeedKmh * unitFactor)} {unitLabel}
                 </p>
                 {runSummary.isNewTopSpeed && (
-                  <span className="text-[11px] text-[#F59E0B]">New Record</span>
+                  <span className="text-[10px] sm:text-[11px] text-[#F59E0B]">New Record</span>
                 )}
               </div>
               <div>
-                <span className="text-xs text-slate-400">Overtakes</span>
-                <p className="mt-0.5 text-base font-semibold text-slate-100">
+                <span className="text-[10px] sm:text-xs text-slate-400">Overtakes</span>
+                <p className="mt-0.5 text-sm sm:text-base font-semibold text-slate-100">
                   {runSummary.overtakes}
                 </p>
               </div>
               <div>
-                <span className="text-xs text-slate-400">Near Misses</span>
-                <p className="mt-0.5 text-base font-semibold text-slate-100">
+                <span className="text-[10px] sm:text-xs text-slate-400">Near Misses</span>
+                <p className="mt-0.5 text-sm sm:text-base font-semibold text-slate-100">
                   {runSummary.nearMisses}
                 </p>
               </div>
               <div>
-                <span className="text-xs text-slate-400">Distance</span>
-                <p className="mt-0.5 text-base font-semibold text-slate-100">
+                <span className="text-[10px] sm:text-xs text-slate-400">Distance</span>
+                <p className="mt-0.5 text-sm sm:text-base font-semibold text-slate-100">
                   {runSummary.distanceKm.toFixed(2)} km
                 </p>
               </div>
               <div>
-                <span className="text-xs text-slate-400">
+                <span className="text-[10px] sm:text-xs text-slate-400">
                   {runSummary.policeChallengeId
                     ? 'Max Wanted / Time'
                     : 'Wheelie / Survival'}
                 </span>
-                <p className="mt-0.5 text-base font-semibold text-slate-100">
+                <p className="mt-0.5 text-sm sm:text-base font-semibold text-slate-100">
                   {runSummary.policeChallengeId
                     ? `Level ${runSummary.policeMaxWantedLevel ?? 1} · ${(runSummary.policeDurationSec ?? 0).toFixed(1)}s`
                     : `${runSummary.wheelieTimeSec.toFixed(1)}s · ${runSummary.bestSurvivalSec.toFixed(0)}s`}
@@ -2016,7 +2176,7 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
               </div>
             </div>
 
-            <div className="mt-4 flex items-center justify-between text-sm font-mono-tabular">
+            <div className="mt-2.5 sm:mt-4 flex items-center justify-between gap-2 text-xs sm:text-sm font-mono-tabular">
               <span className="text-slate-300">Session Payout</span>
               <span className="font-semibold text-[#F59E0B]">
                 +{runSummary.creditsEarned.toLocaleString()} CR · +
@@ -2027,8 +2187,8 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
             {/* Completed Racing Missions & Daily Challenges Collectable Right Here */}
             {(runSummary.completedRacingMissionIds.length > 0 ||
               runSummary.completedDailyChallengeIds.length > 0) && (
-              <div className="mt-3 space-y-2 rounded-md border border-[#10B981]/35 bg-[#0A1A14] p-3">
-                <p className="text-xs font-semibold text-[#34D399]">
+              <div className="mt-2.5 sm:mt-3 space-y-1.5 sm:space-y-2 rounded-md border border-[#10B981]/35 bg-[#0A1A14] p-2.5 sm:p-3">
+                <p className="text-[11px] sm:text-xs font-semibold text-[#34D399]">
                   Missions &amp; Daily Challenges Completed
                 </p>
                 {runSummary.completedRacingMissionIds.map((mId) => {
@@ -2038,25 +2198,25 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
                   return (
                     <div
                       key={m.id}
-                      className="flex items-center justify-between gap-2 border-t border-white/8 pt-2 text-xs"
+                      className="flex items-center justify-between gap-2 border-t border-white/8 pt-1.5 sm:pt-2 text-xs"
                     >
                       <div className="min-w-0">
                         <p className="font-medium text-white truncate">
                           {m.title}
                         </p>
-                        <p className="font-mono-tabular text-[11px] text-[#F59E0B]">
+                        <p className="font-mono-tabular text-[10px] sm:text-[11px] text-[#F59E0B]">
                           +{(m.rewardCredits + m.difficultyBonusCredits).toLocaleString()} CR · +{m.rewardXp} XP
                         </p>
                       </div>
                       {claimed ? (
-                        <span className="text-[11px] font-medium text-[#34D399] shrink-0">
+                        <span className="text-[10px] sm:text-[11px] font-medium text-[#34D399] shrink-0">
                           Collected
                         </span>
                       ) : (
                         <button
                           type="button"
                           onClick={() => onClaimMissionReward(m.id)}
-                          className="flex h-8 items-center gap-1 rounded bg-[#10B981] px-2.5 text-[11px] font-semibold text-[#04140E] hover:bg-[#34D399] whitespace-nowrap shrink-0"
+                          className="flex h-7 sm:h-8 items-center gap-1 rounded bg-[#10B981] px-2 sm:px-2.5 text-[10px] sm:text-[11px] font-semibold text-[#04140E] hover:bg-[#34D399] whitespace-nowrap shrink-0"
                         >
                           <Gift className="h-3 w-3" />
                           <span>Collect</span>
@@ -2074,25 +2234,25 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
                   return (
                     <div
                       key={ch.id}
-                      className="flex items-center justify-between gap-2 border-t border-white/8 pt-2 text-xs"
+                      className="flex items-center justify-between gap-2 border-t border-white/8 pt-1.5 sm:pt-2 text-xs"
                     >
                       <div className="min-w-0">
                         <p className="font-medium text-white truncate">
                           Daily: {ch.title}
                         </p>
-                        <p className="font-mono-tabular text-[11px] text-[#F59E0B]">
+                        <p className="font-mono-tabular text-[10px] sm:text-[11px] text-[#F59E0B]">
                           +{ch.rewardCredits.toLocaleString()} CR · +{ch.rewardXp} XP
                         </p>
                       </div>
                       {ch.claimed ? (
-                        <span className="text-[11px] font-medium text-[#34D399] shrink-0">
+                        <span className="text-[10px] sm:text-[11px] font-medium text-[#34D399] shrink-0">
                           Collected
                         </span>
                       ) : (
                         <button
                           type="button"
                           onClick={() => onClaimDailyReward(ch.id)}
-                          className="flex h-8 items-center gap-1 rounded bg-[#10B981] px-2.5 text-[11px] font-semibold text-[#04140E] hover:bg-[#34D399] whitespace-nowrap shrink-0"
+                          className="flex h-7 sm:h-8 items-center gap-1 rounded bg-[#10B981] px-2 sm:px-2.5 text-[10px] sm:text-[11px] font-semibold text-[#04140E] hover:bg-[#34D399] whitespace-nowrap shrink-0"
                         >
                           <Gift className="h-3 w-3" />
                           <span>Collect</span>
@@ -2106,7 +2266,7 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
 
             {/* Unlocked Bikes Banner */}
             {runSummary.unlockedBikeIds.length > 0 && (
-              <div className="mt-3 rounded-md border border-[#38BDF8]/40 bg-[#0B1B28] px-3.5 py-2.5 text-xs">
+              <div className="mt-2.5 rounded-md border border-[#38BDF8]/40 bg-[#0B1B28] px-3 py-2 text-[11px] sm:text-xs">
                 <p className="font-semibold text-[#7DD3FC]">
                   New Superbike Unlocked
                 </p>
@@ -2121,7 +2281,7 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
 
             {/* Unlocked Achievements Banner */}
             {runSummary.unlockedAchievementIds.length > 0 && (
-              <div className="mt-2.5 rounded-md border border-[#10B981]/40 bg-[#0B1F18] px-3.5 py-2.5 text-xs">
+              <div className="mt-2 rounded-md border border-[#10B981]/40 bg-[#0B1F18] px-3 py-2 text-[11px] sm:text-xs">
                 <p className="flex items-center gap-1.5 font-semibold text-[#34D399]">
                   <Trophy className="h-3.5 w-3.5" />
                   <span>Achievement Unlocked</span>
@@ -2137,11 +2297,11 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
               </div>
             )}
 
-            <div className="mt-5 grid grid-cols-2 gap-2.5">
+            <div className="mt-3 sm:mt-5 grid grid-cols-2 gap-2 sm:gap-2.5">
               <button
                 type="button"
                 onClick={onRestartRun}
-                className="h-11 rounded-md bg-[#E11D48] text-sm font-semibold text-white hover:bg-[#BE123C]"
+                className="h-9 sm:h-11 rounded-md bg-[#E11D48] text-xs sm:text-sm font-semibold text-white hover:bg-[#BE123C]"
               >
                 {runSummary.policeChallengeId
                   ? 'Retry Pursuit'
@@ -2161,7 +2321,7 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
                         ? onOpenMissions
                         : onOpenShowroom
                 }
-                className="h-11 rounded-md border border-white/14 bg-[#141A26] text-sm font-medium text-white hover:bg-[#1E2738]"
+                className="h-9 sm:h-11 rounded-md border border-white/14 bg-[#141A26] text-xs sm:text-sm font-medium text-white hover:bg-[#1E2738]"
               >
                 {runSummary.policeChallengeId
                   ? 'Police Chase Hub'
@@ -2176,7 +2336,7 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
             <button
               type="button"
               onClick={onReturnToMenu}
-              className="mt-2.5 h-9 w-full text-xs font-medium text-slate-400 hover:text-white"
+              className="mt-1.5 sm:mt-2.5 h-8 sm:h-9 w-full text-xs font-medium text-slate-400 hover:text-white"
             >
               Return to Main Menu
             </button>
