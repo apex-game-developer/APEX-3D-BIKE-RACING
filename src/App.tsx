@@ -11,6 +11,7 @@ import { RewardCelebrationModal } from './components/RewardCelebrationModal';
 import { RotateToLandscapeOverlay } from './components/RotateToLandscapeOverlay';
 import { SettingsModal } from './components/SettingsModal';
 import { ShowroomGarage } from './components/ShowroomGarage';
+import { AudioEngine } from './audio/AudioEngine';
 import type { TouchAction } from './controls/InputController';
 import { getEnvironmentInfo } from './data/careerDatabase';
 import { getMotorcycleById } from './data/motorcycleDatabase';
@@ -117,9 +118,11 @@ function createEmptySyncCursor(): SessionSyncCursor {
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<GameEngine | null>(null);
+  const audioRef = useRef<AudioEngine | null>(null);
   const storeRef = useRef<ProgressionStore | null>(null);
   const sessionSyncRef = useRef<SessionSyncCursor>(createEmptySyncCursor());
   const notificationTimerRef = useRef<number | null>(null);
+  const [warmupRequested, setWarmupRequested] = useState(false);
 
   if (!storeRef.current) {
     storeRef.current = new ProgressionStore();
@@ -237,35 +240,62 @@ export default function App() {
     }
   }, [showPortraitGuard, screen, telemetry.isPaused, runSummary, settingsOpen]);
 
-  // Initialize Three.js GameEngine once in isolated canvas container
+  // Lightweight zero-GPU AudioEngine created immediately so startup intro cues
+  // and autoplay unlock work cleanly with zero WebGL main-thread blocking.
   useEffect(() => {
+    const store = storeRef.current!;
+    const initial = store.getSnapshot();
+    const audio = new AudioEngine();
+    audio.setSettings(initial.settings);
+    audio.armAutoplayUnlock();
+    audioRef.current = audio;
+
+    return () => {
+      audio.dispose();
+      audioRef.current = null;
+    };
+  }, []);
+
+  // Defer heavy Three.js GameEngine construction & WebGL shader warmup until
+  // after the 0.0s–3.5s logo reveal peak so the intro runs at a locked 60 FPS.
+  useEffect(() => {
+    if (!warmupRequested) return;
     const mountEl = canvasMountRef.current;
     const store = storeRef.current!;
-    if (!mountEl) return;
+    if (!mountEl || engineRef.current) return;
 
-    const initial = store.getSnapshot();
-    const bike = getMotorcycleById(initial.selectedBikeId);
-    const initialLivery =
-      initial.selectedLiveries[bike.id] ?? bike.liveries[0].id;
-    const initialUpgrades = store.getUpgradesForBike(bike.id);
-    const initialCustom = store.getCustomizationForBike(bike.id);
+    let cancelled = false;
+    let idleHandle: number | null = null;
+    let timeoutHandle: number | null = null;
 
-    const engine = new GameEngine(
-      mountEl,
-      bike.id,
-      initialLivery,
-      initialUpgrades,
-      initial.settings,
-      initialCustom,
-      {
-        onLoadingProgress: (event) => {
-          setLoadingStage(event);
-          if (event.ready) {
-            // Pre-warm the live 3D expressway showcase underneath the cinematic intro
-            // (with menu music deferred until the 4.4s dissolve into Main Menu)
-            engine.setScreen('menu', { deferMusic: true });
-          }
-        },
+    const bootEngine = () => {
+      if (cancelled || !canvasMountRef.current || engineRef.current) return;
+
+      const initial = store.getSnapshot();
+      const bike = getMotorcycleById(initial.selectedBikeId);
+      const initialLivery =
+        initial.selectedLiveries[bike.id] ?? bike.liveries[0].id;
+      const initialUpgrades = store.getUpgradesForBike(bike.id);
+      const initialCustom = store.getCustomizationForBike(bike.id);
+
+      const engine = new GameEngine(
+        canvasMountRef.current,
+        bike.id,
+        initialLivery,
+        initialUpgrades,
+        initial.settings,
+        initialCustom,
+        {
+          onLoadingProgress: (event) => {
+            if (cancelled) return;
+            if (event.ready) {
+              // Mount 3D menu expressway & render 1 warmup frame while keeping 60 FPS loop paused
+              // until the 4.4s dissolve transition opens into the Main Menu.
+              engine.setScreen('menu', { deferMusic: true });
+              engine.renderWarmupFrame();
+            }
+            setLoadingStage(event);
+          },
         onTelemetry: (snap) => {
           setTelemetry(snap);
 
@@ -525,16 +555,41 @@ export default function App() {
           setContextLost(lost);
         },
       },
+      {
+        sharedAudio: audioRef.current ?? undefined,
+        startRenderPaused: true,
+      },
     );
 
-    engineRef.current = engine;
-    void engine.initialize();
+      engineRef.current = engine;
+      void engine.initialize();
+    };
+
+    const win = window as unknown as {
+      requestIdleCallback?: (
+        cb: () => void,
+        opts?: { timeout: number },
+      ) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      idleHandle = win.requestIdleCallback(bootEngine, { timeout: 140 });
+    } else {
+      timeoutHandle = window.setTimeout(bootEngine, 16);
+    }
 
     return () => {
-      engine.dispose();
+      cancelled = true;
+      if (idleHandle !== null && typeof win.cancelIdleCallback === 'function') {
+        win.cancelIdleCallback(idleHandle);
+      }
+      if (timeoutHandle !== null) {
+        window.clearTimeout(timeoutHandle);
+      }
+      engineRef.current?.dispose();
       engineRef.current = null;
     };
-  }, [showLiveNotification]);
+  }, [warmupRequested, showLiveNotification]);
 
   const handleStartRace = useCallback(
     (
@@ -946,14 +1001,21 @@ export default function App() {
         visible={loadingVisible}
         paused={showPortraitGuard}
         onSpoolCue={() => {
-          engineRef.current?.audio.playIntroSpool();
+          (engineRef.current?.audio ?? audioRef.current)?.playIntroSpool();
         }}
         onImpactCue={() => {
-          engineRef.current?.audio.playIntroImpact();
+          (engineRef.current?.audio ?? audioRef.current)?.playIntroImpact();
+        }}
+        onWarmupStart={() => {
+          setWarmupRequested(true);
         }}
         onDissolveStart={() => {
+          engineRef.current?.setRenderPaused(false);
           setScreen('menu');
-          engineRef.current?.audio.setMusicPlaying(true, 'menu');
+          (engineRef.current?.audio ?? audioRef.current)?.setMusicPlaying(
+            true,
+            'menu',
+          );
         }}
         onComplete={() => {
           setLoadingVisible(false);

@@ -141,6 +141,9 @@ export class GameEngine {
   private isFinished = false;
   private disposed = false;
   private contextLost = false;
+  private renderPaused = false;
+  private loopRunning = false;
+  private ownsAudio = true;
   private frameId = 0;
   private lastTimestamp = 0;
   private menuElapsed = 0;
@@ -179,9 +182,15 @@ export class GameEngine {
     initialSettings: GameSettings,
     initialCustomization: BikeCustomization = DEFAULT_BIKE_CUSTOMIZATION,
     callbacks: GameEngineCallbacks = {},
+    options?: {
+      sharedAudio?: AudioEngine;
+      startRenderPaused?: boolean;
+    },
   ) {
     this.container = container;
     this.callbacks = callbacks;
+    this.renderPaused = Boolean(options?.startRenderPaused);
+    this.ownsAudio = !options?.sharedAudio;
     this.activeBikeId = initialBikeId;
     this.activeLiveryId = initialLiveryId;
     this.activeCustomization = { ...DEFAULT_BIKE_CUSTOMIZATION, ...initialCustomization };
@@ -298,7 +307,7 @@ export class GameEngine {
     );
 
     this.input = new InputController();
-    this.audio = new AudioEngine();
+    this.audio = options?.sharedAudio ?? new AudioEngine();
     this.audio.setSettings(initialSettings);
     this.audio.setEngineProfile(spec.design.engineLayout);
     this.audio.setBikeHornConfig(getBikeLightingAudioConfig(spec).horn);
@@ -498,21 +507,36 @@ export class GameEngine {
       this.callbacks.onLoadingProgress?.({ progress, stageLabel, detail, ready });
     };
 
-    const yieldFrame = () =>
+    const yieldIdle = (minDelayMs = 28) =>
       new Promise<void>((resolve) => {
-        window.setTimeout(resolve, 110);
+        const win = window as unknown as {
+          requestIdleCallback?: (
+            cb: () => void,
+            opts?: { timeout: number },
+          ) => number;
+        };
+        if (typeof win.requestIdleCallback === 'function') {
+          win.requestIdleCallback(
+            () => {
+              window.setTimeout(resolve, minDelayMs);
+            },
+            { timeout: 120 },
+          );
+        } else {
+          window.setTimeout(resolve, Math.max(32, minDelayMs));
+        }
       });
 
     emit(
-      18,
+      24,
       'Initializing WebGL Renderer',
       'Calibrating ACES Filmic tone mapping and PBR reflections',
     );
-    await yieldFrame();
+    await yieldIdle(24);
     if (this.disposed) return;
 
     emit(
-      42,
+      48,
       'Synthesizing Studio Reflections',
       'Building procedural RoomEnvironment PMREM lighting map',
     );
@@ -523,34 +547,78 @@ export class GameEngine {
     ).texture;
     this.scene.environment = this.envTexture;
     pmremGenerator.dispose();
-    await yieldFrame();
+    await yieldIdle(36);
     if (this.disposed) return;
 
     emit(
-      68,
+      72,
       'Constructing 7 Global Racing Corridors',
       'Loading Metropolitan, Neon Night, Alpine, Desert, Coastal, Rain & Futuristic worlds',
     );
     this.environment.setStageMode('highway');
     this.traffic.setVisible(true);
-    await yieldFrame();
+    await yieldIdle(36);
     if (this.disposed) return;
 
     emit(
-      88,
+      90,
       'Assembling Superbike, IK Rider & Traffic AI',
-      'Configuring multi-class traffic, 5 racing cameras, and career progression',
+      'Pre-warming WebGL pipelines asynchronously',
     );
     this.input.attach();
     if (!this.isSoftwareGl) {
-      this.renderer.compile(this.scene, this.camera);
+      const asyncRenderer = this.renderer as THREE.WebGLRenderer & {
+        compileAsync?: (
+          scene: THREE.Object3D,
+          camera: THREE.Camera,
+        ) => Promise<THREE.Object3D>;
+      };
+      if (typeof asyncRenderer.compileAsync === 'function') {
+        try {
+          await asyncRenderer.compileAsync(this.scene, this.camera);
+        } catch {
+          this.renderer.compile(this.scene, this.camera);
+        }
+      } else {
+        this.renderer.compile(this.scene, this.camera);
+      }
     }
-    await yieldFrame();
+    await yieldIdle(24);
     if (this.disposed) return;
 
     emit(100, 'Engine Ready', 'Entering live highway telemetry feed', true);
     this.lastTimestamp = performance.now();
-    this.startLoop();
+    if (!this.renderPaused) {
+      this.startLoop();
+    }
+  }
+
+  /**
+   * Pauses or resumes the background 3D WebGL render loop cleanly so opaque
+   * overlays (like the startup logo intro) experience zero GPU contention.
+   */
+  public setRenderPaused(paused: boolean): void {
+    if (this.disposed) return;
+    this.renderPaused = paused;
+    if (paused) {
+      this.loopRunning = false;
+      window.cancelAnimationFrame(this.frameId);
+      window.clearTimeout(this.frameId);
+      this.frameId = 0;
+    } else if (!this.loopRunning) {
+      this.lastTimestamp = performance.now();
+      this.startLoop();
+    }
+  }
+
+  /**
+   * Renders a single warmup frame (e.g. right before fading out the startup
+   * overlay) so the initial Main Menu 3D showcase is immediately ready on GPU.
+   */
+  public renderWarmupFrame(): void {
+    if (this.disposed || this.contextLost) return;
+    this.update(0.016);
+    this.renderer.render(this.scene, this.camera);
   }
 
   public setScreen(
@@ -1263,8 +1331,14 @@ export class GameEngine {
   }
 
   private startLoop(): void {
+    if (this.disposed || this.renderPaused || this.loopRunning) return;
+    this.loopRunning = true;
+
     const tick = (now?: number) => {
-      if (this.disposed) return;
+      if (this.disposed || this.renderPaused) {
+        this.loopRunning = false;
+        return;
+      }
 
       const currentMs = typeof now === 'number' ? now : performance.now();
       const dt = Math.min(
@@ -2139,7 +2213,9 @@ export class GameEngine {
     this.sparkMat.dispose();
 
     this.input.detach();
-    this.audio.dispose();
+    if (this.ownsAudio) {
+      this.audio.dispose();
+    }
     this.orbitControls.dispose();
     this.environment.dispose();
     this.traffic.dispose();

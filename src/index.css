@@ -117,45 +117,206 @@ input[type="range"].apex-slider::-webkit-slider-thumb:hover {
   transform: scale(1.12);
 }
 
-/* Cinematic 5-second logo intro surfaces & GPU-composited animations */
+/* Cinematic 5-second logo intro: strictly GPU-composited transform & opacity only */
 .apex-intro-carbon {
   background-color: #05070c;
   background-image:
     radial-gradient(
       ellipse 78% 66% at 50% 48%,
-      rgba(15, 23, 42, 0.32) 0%,
-      rgba(5, 7, 12, 0.92) 68%,
+      rgba(15, 23, 42, 0.34) 0%,
+      rgba(5, 7, 12, 0.94) 68%,
       rgba(2, 3, 7, 1) 100%
     ),
     repeating-linear-gradient(
       45deg,
-      rgba(255, 255, 255, 0.022) 0px,
-      rgba(255, 255, 255, 0.022) 2px,
+      rgba(255, 255, 255, 0.02) 0px,
+      rgba(255, 255, 255, 0.02) 2px,
       transparent 2px,
       transparent 6px
     ),
     repeating-linear-gradient(
       -45deg,
-      rgba(56, 189, 248, 0.015) 0px,
-      rgba(56, 189, 248, 0.015) 2px,
+      rgba(56, 189, 248, 0.014) 0px,
+      rgba(56, 189, 248, 0.014) 2px,
       transparent 2px,
       transparent 6px
     );
 }
 
-@keyframes apex-specular-sweep {
+.apex-intro-paused,
+.apex-intro-paused * {
+  animation-play-state: paused !important;
+}
+
+@keyframes apex-streak-right {
   0% {
-    transform: translateX(-140%) skewX(-24deg);
+    transform: translate3d(-115vw, 0, 0) scale3d(0.85, 1, 1);
     opacity: 0;
   }
   18% {
-    opacity: 0.95;
+    opacity: 0.92;
   }
-  70% {
-    opacity: 0.85;
+  72% {
+    opacity: 0.78;
   }
   100% {
-    transform: translateX(240%) skewX(-24deg);
+    transform: translate3d(115vw, 0, 0) scale3d(1.25, 1, 1);
+    opacity: 0;
+  }
+}
+
+@keyframes apex-streak-left {
+  0% {
+    transform: translate3d(115vw, 0, 0) scale3d(0.85, 1, 1);
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.92;
+  }
+  72% {
+    opacity: 0.78;
+  }
+  100% {
+    transform: translate3d(-115vw, 0, 0) scale3d(1.25, 1, 1);
+    opacity: 0;
+  }
+}
+
+@keyframes apex-flare-core {
+  0% {
+    transform: translate3d(-50%, -50%, 0) scale3d(0.2, 0.2, 1);
+    opacity: 0;
+  }
+  72% {
+    transform: translate3d(-50%, -50%, 0) scale3d(1.08, 1.08, 1);
+    opacity: 0.95;
+  }
+  84% {
+    transform: translate3d(-50%, -50%, 0) scale3d(1.38, 1.38, 1);
+    opacity: 0.78;
+  }
+  100% {
+    transform: translate3d(-50%, -50%, 0) scale3d(1.72, 1.72, 1);
+    opacity: 0;
+  }
+}
+
+@keyframes apex-flare-blade {
+  0% {
+    transform: translate3d(-50%, -50%, 0) scale3d(0.08, 0.8, 1);
+    opacity: 0;
+  }
+  74% {
+    transform: translate3d(-50%, -50%, 0) scale3d(1.04, 1.35, 1);
+    opacity: 0.96;
+  }
+  100% {
+    transform: translate3d(-50%, -50%, 0) scale3d(1.32, 0.35, 1);
+    opacity: 0;
+  }
+}
+
+@keyframes apex-shockwave-ring {
+  0% {
+    transform: translate3d(-50%, -50%, 0) scale3d(0.18, 0.18, 1);
+    opacity: 0;
+  }
+  12% {
+    opacity: 0.75;
+  }
+  100% {
+    transform: translate3d(-50%, -50%, 0) scale3d(1.68, 1.68, 1);
+    opacity: 0;
+  }
+}
+
+@keyframes apex-logo-slam {
+  0% {
+    transform: perspective(1100px) rotateX(18deg) scale3d(1.56, 1.56, 1);
+    opacity: 0;
+  }
+  58% {
+    transform: perspective(1100px) rotateX(0deg) scale3d(0.985, 0.985, 1);
+    opacity: 1;
+  }
+  78% {
+    transform: perspective(1100px) rotateX(0deg) scale3d(1.012, 1.012, 1);
+    opacity: 1;
+  }
+  100% {
+    transform: perspective(1100px) rotateX(0deg) scale3d(1, 1, 1);
+    opacity: 1;
+  }
+}
+
+@keyframes apex-chroma-left {
+  0% {
+    transform: translate3d(-8px, 0, 0);
+    opacity: 0;
+  }
+  20% {
+    transform: translate3d(-6px, 0, 0);
+    opacity: 0.62;
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes apex-chroma-right {
+  0% {
+    transform: translate3d(8px, 0, 0);
+    opacity: 0;
+  }
+  20% {
+    transform: translate3d(6px, 0, 0);
+    opacity: 0.62;
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes apex-specular-sweep {
+  0% {
+    transform: translate3d(-150%, 0, 0) skewX(-22deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.78;
+  }
+  72% {
+    opacity: 0.65;
+  }
+  100% {
+    transform: translate3d(250%, 0, 0) skewX(-22deg);
+    opacity: 0;
+  }
+}
+
+@keyframes apex-badge-reveal {
+  0% {
+    transform: translate3d(0, 12px, 0) scale3d(0.92, 0.92, 1);
+    opacity: 0;
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale3d(1, 1, 1);
+    opacity: 1;
+  }
+}
+
+@keyframes apex-ember-burst {
+  0% {
+    transform: translate3d(0, 0, 0) scale3d(0.35, 0.35, 1);
+    opacity: 0;
+  }
+  14% {
+    opacity: 0.95;
+  }
+  100% {
+    transform: translate3d(var(--ex, 0px), var(--ey, 0px), 0) scale3d(0.25, 0.25, 1);
     opacity: 0;
   }
 }
@@ -164,11 +325,11 @@ input[type="range"].apex-slider::-webkit-slider-thumb:hover {
   0%,
   100% {
     opacity: 0.62;
-    transform: scale(1);
+    transform: scale3d(1, 1, 1);
   }
   50% {
-    opacity: 1;
-    transform: scale(1.06);
+    opacity: 0.96;
+    transform: scale3d(1.06, 1.06, 1);
   }
 }
 
@@ -181,16 +342,105 @@ input[type="range"].apex-slider::-webkit-slider-thumb:hover {
   }
 }
 
-.animate-apex-specular {
-  animation: apex-specular-sweep 1.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+@keyframes apex-telemetry-reveal {
+  0% {
+    transform: translate3d(0, 8px, 0);
+    opacity: 0.25;
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+    opacity: 1;
+  }
 }
 
-.animate-apex-breathe {
-  animation: apex-neon-breathe 2.2s ease-in-out infinite;
+@keyframes apex-progress-fill {
+  0% {
+    transform: scale3d(0.06, 1, 1);
+  }
+  28% {
+    transform: scale3d(0.34, 1, 1);
+  }
+  72% {
+    transform: scale3d(0.84, 1, 1);
+  }
+  100% {
+    transform: scale3d(1, 1, 1);
+  }
 }
 
-.animate-apex-telemetry-spin {
+@keyframes apex-dissolve-zoom {
+  0% {
+    transform: scale3d(1, 1, 1);
+    opacity: 1;
+  }
+  100% {
+    transform: scale3d(1.16, 1.16, 1);
+    opacity: 0;
+  }
+}
+
+.apex-anim-streak-right {
+  animation: apex-streak-right var(--dur, 0.95s) cubic-bezier(0.2, 0.85, 0.3, 1) var(--delay, 0s) 2 both;
+}
+
+.apex-anim-streak-left {
+  animation: apex-streak-left var(--dur, 0.95s) cubic-bezier(0.2, 0.85, 0.3, 1) var(--delay, 0s) 2 both;
+}
+
+.apex-anim-flare-core {
+  animation: apex-flare-core 1.55s cubic-bezier(0.22, 1, 0.36, 1) 0s forwards;
+}
+
+.apex-anim-flare-blade {
+  animation: apex-flare-blade 1.55s cubic-bezier(0.22, 1, 0.36, 1) 0s forwards;
+}
+
+.apex-anim-shockwave {
+  animation: apex-shockwave-ring 0.85s cubic-bezier(0.16, 1, 0.3, 1) 1.2s forwards;
+}
+
+.apex-anim-logo-slam {
+  animation: apex-logo-slam 0.46s cubic-bezier(0.16, 1, 0.3, 1) 1.2s both;
+}
+
+.apex-anim-chroma-left {
+  animation: apex-chroma-left 0.32s cubic-bezier(0.16, 1, 0.3, 1) 1.2s both;
+}
+
+.apex-anim-chroma-right {
+  animation: apex-chroma-right 0.32s cubic-bezier(0.16, 1, 0.3, 1) 1.2s both;
+}
+
+.apex-anim-specular {
+  animation: apex-specular-sweep 1.35s cubic-bezier(0.22, 1, 0.36, 1) 1.55s both;
+}
+
+.apex-anim-badge {
+  animation: apex-badge-reveal 0.52s cubic-bezier(0.16, 1, 0.3, 1) 1.52s both;
+}
+
+.apex-anim-ember {
+  animation: apex-ember-burst var(--dur, 1.45s) cubic-bezier(0.16, 1, 0.3, 1) var(--delay, 1.2s) both;
+}
+
+.apex-anim-breathe {
+  animation: apex-neon-breathe 2.2s ease-in-out 3.1s infinite;
+}
+
+.apex-anim-telemetry-spin {
   animation: apex-telemetry-spin 16s linear infinite;
+}
+
+.apex-anim-telemetry-reveal {
+  animation: apex-telemetry-reveal 0.55s cubic-bezier(0.16, 1, 0.3, 1) 3.15s both;
+}
+
+.apex-anim-progress {
+  animation: apex-progress-fill 4.15s cubic-bezier(0.22, 1, 0.36, 1) 0.1s forwards;
+}
+
+.apex-anim-dissolve {
+  animation: apex-dissolve-zoom 0.6s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 @media (prefers-reduced-motion: reduce) {
