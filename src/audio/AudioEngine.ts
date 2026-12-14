@@ -1241,6 +1241,152 @@ export class AudioEngine {
     osc.stop(now + 0.06);
   }
 
+  /**
+   * Subtle turbine-spool energy rise for Phase 1 (0.0s–1.2s) of the startup logo intro.
+   * Strictly autoplay-safe: never forces or throws if browser AudioContext is locked.
+   */
+  public playIntroSpool(): void {
+    if (
+      !this.initialized ||
+      !this.ctx ||
+      !this.sfxGain ||
+      this.muted ||
+      this.ctx.state !== 'running'
+    ) {
+      return;
+    }
+
+    try {
+      const now = this.ctx.currentTime;
+
+      // Rising turbine whine harmonic
+      const turbineOsc = this.ctx.createOscillator();
+      const turbineGain = this.ctx.createGain();
+      turbineOsc.type = 'sine';
+      turbineOsc.frequency.setValueAtTime(190, now);
+      turbineOsc.frequency.exponentialRampToValueAtTime(980, now + 1.05);
+      turbineGain.gain.setValueAtTime(0.001, now);
+      turbineGain.gain.linearRampToValueAtTime(0.055, now + 0.72);
+      turbineGain.gain.exponentialRampToValueAtTime(0.001, now + 1.12);
+      turbineOsc.connect(turbineGain);
+      turbineGain.connect(this.sfxGain);
+      turbineOsc.start(now);
+      turbineOsc.stop(now + 1.14);
+
+      // Filtered high-speed air whoosh converging into center
+      if (this.noiseBuffer) {
+        const whoosh = this.ctx.createBufferSource();
+        whoosh.buffer = this.noiseBuffer;
+        const filt = this.ctx.createBiquadFilter();
+        filt.type = 'bandpass';
+        filt.frequency.setValueAtTime(240, now);
+        filt.frequency.exponentialRampToValueAtTime(2400, now + 1.02);
+        filt.Q.value = 1.9;
+
+        const whooshGain = this.ctx.createGain();
+        whooshGain.gain.setValueAtTime(0.001, now);
+        whooshGain.gain.linearRampToValueAtTime(0.11, now + 0.85);
+        whooshGain.gain.exponentialRampToValueAtTime(0.001, now + 1.14);
+
+        whoosh.connect(filt);
+        filt.connect(whooshGain);
+        whooshGain.connect(this.sfxGain);
+        whoosh.start(now, 0, 1.16);
+      }
+    } catch {
+      // Silently ignore any WebAudio scheduling error
+    }
+  }
+
+  /**
+   * Crisp cinematic bass-drop + metallic turbine-spool whoosh synced with the 1.2s logo reveal.
+   * Routed cleanly through existing sfxGain -> masterGain -> masterLimiter bus.
+   */
+  public playIntroImpact(): void {
+    if (
+      !this.initialized ||
+      !this.ctx ||
+      !this.sfxGain ||
+      this.muted ||
+      this.ctx.state !== 'running'
+    ) {
+      return;
+    }
+
+    try {
+      const now = this.ctx.currentTime;
+
+      // 1. Deep cinematic sub-bass drop (116 Hz -> 34 Hz)
+      const subOsc = this.ctx.createOscillator();
+      const subGain = this.ctx.createGain();
+      subOsc.type = 'sine';
+      subOsc.frequency.setValueAtTime(116, now);
+      subOsc.frequency.exponentialRampToValueAtTime(34, now + 0.62);
+      subGain.gain.setValueAtTime(0.001, now);
+      subGain.gain.linearRampToValueAtTime(0.38, now + 0.014);
+      subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.88);
+      subOsc.connect(subGain);
+      subGain.connect(this.sfxGain);
+      subOsc.start(now);
+      subOsc.stop(now + 0.92);
+
+      // 2. Warm analog punch transient (lowpass sawtooth body)
+      const punchOsc = this.ctx.createOscillator();
+      const punchFilter = this.ctx.createBiquadFilter();
+      const punchGain = this.ctx.createGain();
+      punchOsc.type = 'sawtooth';
+      punchOsc.frequency.setValueAtTime(92, now);
+      punchOsc.frequency.exponentialRampToValueAtTime(44, now + 0.24);
+      punchFilter.type = 'lowpass';
+      punchFilter.frequency.setValueAtTime(640, now);
+      punchFilter.frequency.exponentialRampToValueAtTime(120, now + 0.3);
+      punchGain.gain.setValueAtTime(0.001, now);
+      punchGain.gain.linearRampToValueAtTime(0.18, now + 0.01);
+      punchGain.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+      punchOsc.connect(punchFilter);
+      punchFilter.connect(punchGain);
+      punchGain.connect(this.sfxGain);
+      punchOsc.start(now);
+      punchOsc.stop(now + 0.36);
+
+      // 3. Crisp filtered turbine shimmer tail
+      if (this.noiseBuffer) {
+        const shimmer = this.ctx.createBufferSource();
+        shimmer.buffer = this.noiseBuffer;
+        const filt = this.ctx.createBiquadFilter();
+        filt.type = 'bandpass';
+        filt.frequency.setValueAtTime(3200, now);
+        filt.frequency.exponentialRampToValueAtTime(680, now + 0.65);
+        filt.Q.value = 1.6;
+        const shimmerGain = this.ctx.createGain();
+        shimmerGain.gain.setValueAtTime(0.001, now);
+        shimmerGain.gain.linearRampToValueAtTime(0.12, now + 0.018);
+        shimmerGain.gain.exponentialRampToValueAtTime(0.001, now + 0.72);
+        shimmer.connect(filt);
+        filt.connect(shimmerGain);
+        shimmerGain.connect(this.sfxGain);
+        shimmer.start(now, 0.25, 0.75);
+      }
+
+      // 4. Precision metallic chord halo (D5 + A5)
+      [587.33, 880.0].forEach((freq, idx) => {
+        const osc = this.ctx!.createOscillator();
+        const gain = this.ctx!.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, now + 0.02);
+        gain.gain.setValueAtTime(0.001, now + 0.02);
+        gain.gain.linearRampToValueAtTime(idx === 0 ? 0.065 : 0.042, now + 0.06);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.95);
+        osc.connect(gain);
+        gain.connect(this.sfxGain!);
+        osc.start(now + 0.02);
+        osc.stop(now + 0.98);
+      });
+    } catch {
+      // Silently ignore any WebAudio scheduling error
+    }
+  }
+
   public dispose(): void {
     this.disarmAutoplayUnlock();
     this.stopMusicLoop();

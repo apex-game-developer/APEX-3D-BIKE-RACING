@@ -567,6 +567,7 @@ export class GameEngine {
       environmentId?: EnvironmentId;
       timeOfDay?: TimeOfDay;
       weather?: WeatherMode;
+      deferMusic?: boolean;
     },
   ): void {
     this.screen = nextScreen;
@@ -695,7 +696,9 @@ export class GameEngine {
       this.audio.setHornActive(false);
       this.audio.setPoliceSiren(false);
       this.audio.setEngineRunning(false);
-      this.audio.setMusicPlaying(true, 'menu');
+      if (!options?.deferMusic) {
+        this.audio.setMusicPlaying(true, 'menu');
+      }
       this.hornActive = false;
       this.isPaused = false;
       this.isFinished = false;

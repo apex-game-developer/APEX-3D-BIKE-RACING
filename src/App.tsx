@@ -168,8 +168,8 @@ export default function App() {
 
   const viewport = useViewportOrientation();
   const autoPausedByPortraitRef = useRef(false);
-  // Mandatory Landscape-Only Orientation across the entire game (Menu, Garage, Modes, Settings, Racing)
-  const showPortraitGuard = screen !== 'loading' && viewport.shouldPromptLandscape;
+  // Mandatory Landscape-Only Orientation across the entire game (including Startup Intro, Menu, Garage, Modes, Settings, Racing)
+  const showPortraitGuard = viewport.shouldPromptLandscape;
 
   const showLiveNotification = useCallback((note: LiveMissionNotification) => {
     setLiveNotification(note);
@@ -261,11 +261,9 @@ export default function App() {
         onLoadingProgress: (event) => {
           setLoadingStage(event);
           if (event.ready) {
-            window.setTimeout(() => {
-              engine.setScreen('menu');
-              setScreen('menu');
-              setLoadingVisible(false);
-            }, 340);
+            // Pre-warm the live 3D expressway showcase underneath the cinematic intro
+            // (with menu music deferred until the 4.4s dissolve into Main Menu)
+            engine.setScreen('menu', { deferMusic: true });
           }
         },
         onTelemetry: (snap) => {
@@ -942,8 +940,25 @@ export default function App() {
         </div>
       )}
 
-      {/* Cinematic Loading Screen */}
-      <LoadingScreen stage={loadingStage} visible={loadingVisible} />
+      {/* High-Impact 5.0-Second Cinematic Animated Logo Intro */}
+      <LoadingScreen
+        stage={loadingStage}
+        visible={loadingVisible}
+        paused={showPortraitGuard}
+        onSpoolCue={() => {
+          engineRef.current?.audio.playIntroSpool();
+        }}
+        onImpactCue={() => {
+          engineRef.current?.audio.playIntroImpact();
+        }}
+        onDissolveStart={() => {
+          setScreen('menu');
+          engineRef.current?.audio.setMusicPlaying(true, 'menu');
+        }}
+        onComplete={() => {
+          setLoadingVisible(false);
+        }}
+      />
 
       {/* Main Menu Overlay over Live 3D Expressway */}
       {screen === 'menu' && (

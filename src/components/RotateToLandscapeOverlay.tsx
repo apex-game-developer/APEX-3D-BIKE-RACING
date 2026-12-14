@@ -21,7 +21,7 @@ export const RotateToLandscapeOverlay: React.FC<
       role="dialog"
       aria-modal="true"
       aria-label="Rotate your device to landscape"
-      className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#060910]/98 hud-safe-inset text-center overflow-y-auto"
+      className="fixed inset-0 z-[80] flex flex-col items-center justify-center bg-[#060910]/98 hud-safe-inset text-center overflow-y-auto"
     >
       <div className="w-full max-w-xs rounded-2xl border border-white/14 bg-[#0D1320] px-5 py-6 sm:px-6 sm:py-8 shadow-2xl">
         {/* Animated Rotating Phone Graphic */}

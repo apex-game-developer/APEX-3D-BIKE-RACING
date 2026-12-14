@@ -117,6 +117,82 @@ input[type="range"].apex-slider::-webkit-slider-thumb:hover {
   transform: scale(1.12);
 }
 
+/* Cinematic 5-second logo intro surfaces & GPU-composited animations */
+.apex-intro-carbon {
+  background-color: #05070c;
+  background-image:
+    radial-gradient(
+      ellipse 78% 66% at 50% 48%,
+      rgba(15, 23, 42, 0.32) 0%,
+      rgba(5, 7, 12, 0.92) 68%,
+      rgba(2, 3, 7, 1) 100%
+    ),
+    repeating-linear-gradient(
+      45deg,
+      rgba(255, 255, 255, 0.022) 0px,
+      rgba(255, 255, 255, 0.022) 2px,
+      transparent 2px,
+      transparent 6px
+    ),
+    repeating-linear-gradient(
+      -45deg,
+      rgba(56, 189, 248, 0.015) 0px,
+      rgba(56, 189, 248, 0.015) 2px,
+      transparent 2px,
+      transparent 6px
+    );
+}
+
+@keyframes apex-specular-sweep {
+  0% {
+    transform: translateX(-140%) skewX(-24deg);
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.95;
+  }
+  70% {
+    opacity: 0.85;
+  }
+  100% {
+    transform: translateX(240%) skewX(-24deg);
+    opacity: 0;
+  }
+}
+
+@keyframes apex-neon-breathe {
+  0%,
+  100% {
+    opacity: 0.62;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+}
+
+@keyframes apex-telemetry-spin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+.animate-apex-specular {
+  animation: apex-specular-sweep 1.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-apex-breathe {
+  animation: apex-neon-breathe 2.2s ease-in-out infinite;
+}
+
+.animate-apex-telemetry-spin {
+  animation: apex-telemetry-spin 16s linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
