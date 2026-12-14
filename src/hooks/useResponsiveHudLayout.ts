@@ -157,10 +157,10 @@ export function computeResponsiveHudLayout(params: {
 
   // Base edge margins respecting safe-area insets + rounded screen corners
   const basePadX = width < 700 ? 8 : width < 900 ? 12 : width < 1180 ? 16 : 20;
-  const basePadY = height < 380 ? 6 : height < 440 ? 9 : height < 700 ? 14 : 18;
+  const basePadY = height < 380 ? 8 : height < 440 ? 10 : height < 700 ? 14 : 18;
 
-  const padTop = Math.max(basePadY, safeInsets.top + 4);
-  const padBottom = Math.max(basePadY + 2, safeInsets.bottom + 6);
+  const padTop = Math.max(basePadY - 2, safeInsets.top + 4);
+  const padBottom = Math.max(basePadY + 2, safeInsets.bottom + 10);
   const padLeft = Math.max(basePadX, safeInsets.left + 6);
   const padRight = Math.max(basePadX, safeInsets.right + 6);
 
@@ -221,61 +221,93 @@ export function computeResponsiveHudLayout(params: {
   > = {
     xs: {
       topGap: 5,
-      topBtnSize: 36,
+      topBtnSize: 34,
       topIconSize: 15,
-      speedReadoutFontPx: 19,
-      speedBarWidth: 102,
-      steerBtnW: 64,
-      steerBtnH: 54,
+      speedReadoutFontPx: 18,
+      speedBarWidth: 98,
+      steerBtnW: 62,
+      steerBtnH: 50,
       steerGap: 8,
-      wheelieBtnW: 78,
-      wheelieBtnH: 44,
-      leftStackGap: 7,
-      utilityBtnW: 40,
-      utilityBtnH: 38,
+      wheelieBtnW: 76,
+      wheelieBtnH: 40,
+      leftStackGap: 5,
+      utilityBtnW: 38,
+      utilityBtnH: 34,
       utilityGroupGap: 5,
-      actionBtnW: 62,
-      actionBtnH: 42,
-      actionGap: 7,
-      brakeBtnW: 64,
-      brakeBtnH: 56,
-      gasBtnW: 76,
-      gasBtnH: 68,
+      actionBtnW: 60,
+      actionBtnH: 38,
+      actionGap: 6,
+      brakeBtnW: 62,
+      brakeBtnH: 52,
+      gasBtnW: 74,
+      gasBtnH: 62,
       pedalGap: 8,
-      rightStackGap: 6,
+      rightStackGap: 5,
+      labelFontPx: 9,
+      pedalFontPx: 12,
+      iconSizeSm: 14,
+      iconSizeMd: 17,
+      iconSizeLg: 24,
+      borderRadiusSm: 9,
+      borderRadiusLg: 13,
+    },
+    sm: {
+      topGap: 6,
+      topBtnSize: 36,
+      topIconSize: 16,
+      speedReadoutFontPx: 19,
+      speedBarWidth: 106,
+      steerBtnW: 66,
+      steerBtnH: 52,
+      steerGap: 9,
+      wheelieBtnW: 80,
+      wheelieBtnH: 42,
+      leftStackGap: 6,
+      utilityBtnW: 40,
+      utilityBtnH: 36,
+      utilityGroupGap: 6,
+      actionBtnW: 64,
+      actionBtnH: 40,
+      actionGap: 7,
+      brakeBtnW: 66,
+      brakeBtnH: 54,
+      gasBtnW: 78,
+      gasBtnH: 64,
+      pedalGap: 9,
+      rightStackGap: 5,
       labelFontPx: 9,
       pedalFontPx: 12,
       iconSizeSm: 14,
       iconSizeMd: 18,
       iconSizeLg: 26,
-      borderRadiusSm: 9,
+      borderRadiusSm: 10,
       borderRadiusLg: 14,
     },
-    sm: {
+    md: {
       topGap: 6,
       topBtnSize: 38,
       topIconSize: 16,
       speedReadoutFontPx: 20,
-      speedBarWidth: 110,
-      steerBtnW: 68,
-      steerBtnH: 56,
+      speedBarWidth: 114,
+      steerBtnW: 72,
+      steerBtnH: 54,
       steerGap: 10,
-      wheelieBtnW: 82,
-      wheelieBtnH: 46,
-      leftStackGap: 8,
+      wheelieBtnW: 84,
+      wheelieBtnH: 44,
+      leftStackGap: 6,
       utilityBtnW: 42,
-      utilityBtnH: 40,
+      utilityBtnH: 37,
       utilityGroupGap: 6,
-      actionBtnW: 66,
-      actionBtnH: 44,
+      actionBtnW: 68,
+      actionBtnH: 42,
       actionGap: 8,
-      brakeBtnW: 68,
-      brakeBtnH: 58,
-      gasBtnW: 80,
-      gasBtnH: 70,
+      brakeBtnW: 70,
+      brakeBtnH: 56,
+      gasBtnW: 82,
+      gasBtnH: 66,
       pedalGap: 10,
-      rightStackGap: 6,
-      labelFontPx: 9,
+      rightStackGap: 5,
+      labelFontPx: 10,
       pedalFontPx: 13,
       iconSizeSm: 15,
       iconSizeMd: 19,
@@ -283,67 +315,35 @@ export function computeResponsiveHudLayout(params: {
       borderRadiusSm: 10,
       borderRadiusLg: 15,
     },
-    md: {
+    lg: {
       topGap: 7,
       topBtnSize: 40,
       topIconSize: 17,
       speedReadoutFontPx: 22,
-      speedBarWidth: 118,
-      steerBtnW: 74,
-      steerBtnH: 58,
-      steerGap: 10,
-      wheelieBtnW: 86,
+      speedBarWidth: 124,
+      steerBtnW: 78,
+      steerBtnH: 60,
+      steerGap: 12,
+      wheelieBtnW: 90,
       wheelieBtnH: 48,
       leftStackGap: 8,
       utilityBtnW: 44,
       utilityBtnH: 40,
       utilityGroupGap: 7,
-      actionBtnW: 70,
+      actionBtnW: 72,
       actionBtnH: 44,
-      actionGap: 8,
-      brakeBtnW: 72,
-      brakeBtnH: 60,
-      gasBtnW: 84,
-      gasBtnH: 72,
-      pedalGap: 10,
+      actionGap: 9,
+      brakeBtnW: 76,
+      brakeBtnH: 62,
+      gasBtnW: 88,
+      gasBtnH: 74,
+      pedalGap: 11,
       rightStackGap: 6,
-      labelFontPx: 10,
-      pedalFontPx: 13,
-      iconSizeSm: 16,
-      iconSizeMd: 20,
-      iconSizeLg: 30,
-      borderRadiusSm: 10,
-      borderRadiusLg: 16,
-    },
-    lg: {
-      topGap: 8,
-      topBtnSize: 42,
-      topIconSize: 18,
-      speedReadoutFontPx: 24,
-      speedBarWidth: 128,
-      steerBtnW: 80,
-      steerBtnH: 64,
-      steerGap: 12,
-      wheelieBtnW: 92,
-      wheelieBtnH: 52,
-      leftStackGap: 10,
-      utilityBtnW: 44,
-      utilityBtnH: 44,
-      utilityGroupGap: 8,
-      actionBtnW: 74,
-      actionBtnH: 48,
-      actionGap: 10,
-      brakeBtnW: 78,
-      brakeBtnH: 66,
-      gasBtnW: 92,
-      gasBtnH: 80,
-      pedalGap: 12,
-      rightStackGap: 8,
       labelFontPx: 10,
       pedalFontPx: 14,
       iconSizeSm: 16,
-      iconSizeMd: 22,
-      iconSizeLg: 32,
+      iconSizeMd: 21,
+      iconSizeLg: 30,
       borderRadiusSm: 11,
       borderRadiusLg: 16,
     },
@@ -420,10 +420,10 @@ export function computeResponsiveHudLayout(params: {
   // Top-right button row + speed strip + clearance + utility row + action row (Horn/NOS) + pedal row (Brake/Gas)
   const estimateRightVerticalNeeded = () => {
     const topRightButtonsH = p.topBtnSize;
-    const speedStripH = p.speedReadoutFontPx + 20;
+    const speedStripH = p.speedReadoutFontPx + 24;
     const topRightTotal = topRightButtonsH + 6 + speedStripH;
     const bottomRightTotal =
-      p.utilityBtnH + 8 + p.rightStackGap + p.actionBtnH + p.rightStackGap + p.gasBtnH;
+      p.utilityBtnH + 10 + p.rightStackGap + p.actionBtnH + p.rightStackGap + p.gasBtnH;
     return {
       topRightTotal,
       bottomRightTotal,
@@ -431,26 +431,26 @@ export function computeResponsiveHudLayout(params: {
     };
   };
 
-  // First tighten spacing if vertical headroom is tight, then scale heights gently if still tight
-  const minVerticalGap = usableHeight < 360 ? 22 : 34;
+  // First tighten spacing if vertical headroom is tight, then scale heights smoothly so controls never clip off-screen
+  const minVerticalGap = usableHeight < 340 ? 12 : usableHeight < 400 ? 18 : 28;
   let vert = estimateRightVerticalNeeded();
   if (vert.total + minVerticalGap > usableHeight) {
-    p.rightStackGap = Math.max(4, p.rightStackGap - 2);
-    p.leftStackGap = Math.max(5, p.leftStackGap - 2);
+    p.rightStackGap = Math.max(3, p.rightStackGap - 2);
+    p.leftStackGap = Math.max(4, p.leftStackGap - 2);
     vert = estimateRightVerticalNeeded();
   }
   if (vert.total + minVerticalGap > usableHeight) {
     const availableForBottom = Math.max(
-      128,
+      116,
       usableHeight - vert.topRightTotal - minVerticalGap,
     );
-    const ratio = clampNum(availableForBottom / vert.bottomRightTotal, 0.76, 1);
-    p.utilityBtnH = Math.max(34, roundPx(p.utilityBtnH * ratio));
-    p.actionBtnH = Math.max(36, roundPx(p.actionBtnH * ratio));
-    p.brakeBtnH = Math.max(48, roundPx(p.brakeBtnH * ratio));
-    p.gasBtnH = Math.max(58, roundPx(p.gasBtnH * ratio));
-    p.steerBtnH = Math.max(48, roundPx(p.steerBtnH * ratio));
-    p.wheelieBtnH = Math.max(38, roundPx(p.wheelieBtnH * ratio));
+    const ratio = clampNum(availableForBottom / vert.bottomRightTotal, 0.68, 1);
+    p.utilityBtnH = Math.max(30, roundPx(p.utilityBtnH * ratio));
+    p.actionBtnH = Math.max(34, roundPx(p.actionBtnH * ratio));
+    p.brakeBtnH = Math.max(44, roundPx(p.brakeBtnH * ratio));
+    p.gasBtnH = Math.max(52, roundPx(p.gasBtnH * ratio));
+    p.steerBtnH = Math.max(44, roundPx(p.steerBtnH * ratio));
+    p.wheelieBtnH = Math.max(34, roundPx(p.wheelieBtnH * ratio));
     vert = estimateRightVerticalNeeded();
   }
 

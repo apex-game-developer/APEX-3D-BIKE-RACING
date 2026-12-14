@@ -412,10 +412,10 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
 
   const hudPaddingStyle: React.CSSProperties | undefined = isTouchHud
     ? {
-        paddingTop: layout.padTop,
-        paddingRight: layout.padRight,
-        paddingBottom: layout.padBottom,
-        paddingLeft: layout.padLeft,
+        paddingTop: `max(${layout.padTop}px, env(safe-area-inset-top))`,
+        paddingRight: `max(${layout.padRight}px, env(safe-area-inset-right))`,
+        paddingBottom: `max(${layout.padBottom}px, env(safe-area-inset-bottom))`,
+        paddingLeft: `max(${layout.padLeft}px, env(safe-area-inset-left))`,
       }
     : undefined;
 
@@ -425,7 +425,7 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
     return (
       <div
         data-hud-mode="hidden"
-        className="pointer-events-none fixed inset-0 z-20 flex items-start justify-end hud-safe-inset"
+        className="pointer-events-none fixed inset-x-0 top-0 z-20 flex h-[100dvh] min-h-0 w-full items-start justify-end hud-safe-inset"
       >
         <div className="pointer-events-auto flex items-center gap-1.5">
           {onToggleHudVisible && (
@@ -457,8 +457,10 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
       data-hud-mode={isTouchHud ? 'touch' : 'desktop'}
       data-hud-tier={layout.tier}
       style={hudPaddingStyle}
-      className={`pointer-events-none fixed inset-0 z-20 flex flex-col justify-between overflow-hidden ${
-        isTouchHud ? '' : 'hud-safe-inset md:p-5'
+      className={`pointer-events-none fixed inset-x-0 top-0 z-20 flex h-[100dvh] min-h-0 w-full flex-col justify-between overflow-hidden ${
+        isTouchHud
+          ? ''
+          : 'hud-safe-inset pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:pb-[max(1rem,env(safe-area-inset-bottom))] md:p-5'
       }`}
     >
       {/* Subtle High-Speed Peripheral Vignette / Speed Tunnel Cue (Zero backdrop-filter) */}
@@ -492,11 +494,11 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
       {/* TOP BAR — Adaptive Race Info (Left), Contextual Mission/Objective (Center), Quick Settings (Right) */}
       <div
         data-hud-zone="top-bar"
-        className="relative z-10 flex w-full min-w-0 items-start justify-between"
+        className="relative z-10 flex w-full min-w-0 shrink-0 items-start justify-between"
         style={{ gap: isTouchHud ? layout.topGap : 12 }}
       >
-        {/* TOP LEFT: Compact Horizontal Game Information Panel + Non-Blocking Side Toast Stack */}
-        <div className="flex min-w-0 shrink flex-col items-start gap-1">
+        {/* TOP LEFT: Compact Horizontal Game Information Panel + Out-of-Flow Non-Blocking Side Toast Stack */}
+        <div className="relative flex min-w-0 shrink flex-col items-start">
           <div
             data-hud-zone="top-info"
             style={isTouchHud ? { maxWidth: layout.topInfoMaxW } : undefined}
@@ -592,27 +594,27 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
             </div>
           </div>
 
-          {/* Non-Blocking Left-Edge Mission, Achievement & Callout Stack (Keeps Center Road Sightline Clear) */}
+          {/* Non-Blocking Left-Edge Mission, Achievement & Callout Stack (Out of Flex Flow — Never Pushes Bottom Controls) */}
           <div
             data-hud-zone="top-left-toasts"
-            className="pointer-events-none flex w-full max-w-[196px] sm:max-w-[238px] flex-col items-start gap-1"
+            className="pointer-events-none absolute left-0 top-full z-20 mt-1 flex w-max max-w-[260px] sm:max-w-sm flex-col items-start gap-1"
           >
             {isCompactSightlineHud && !policeChase && (
               <>
                 {mission ? (
-                  <div className="w-full rounded-md border border-[#F59E0B]/40 bg-[#090C13]/88 px-2 py-1">
-                    <div className="flex items-center justify-between gap-1.5 text-[9px] sm:text-[10px]">
-                      <span className="font-semibold text-[#FBBF24] truncate">
+                  <div className="w-[236px] sm:w-[272px] max-w-full rounded-md border border-[#F59E0B]/40 bg-[#090C13]/90 px-2 py-1">
+                    <div className="flex items-center justify-between gap-2 text-[9px] sm:text-[10px]">
+                      <span className="min-w-0 font-semibold text-[#FBBF24] truncate">
                         {mission.title}
                       </span>
-                      <span className="font-mono-tabular text-white shrink-0">
+                      <span className="font-mono-tabular text-white shrink-0 whitespace-nowrap">
                         {mission.unit === 'km'
                           ? mission.currentValue.toFixed(2)
                           : mission.currentValue}
                         /{mission.targetValue} {mission.unit}
                       </span>
                     </div>
-                    <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-white/10">
+                    <div className="mt-0.5 h-1 w-full overflow-hidden rounded-full bg-white/10">
                       <div
                         className="h-full bg-[#F59E0B] transition-all duration-150"
                         style={{
@@ -621,20 +623,20 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
                       />
                     </div>
                     {mission.maxCollisions !== null && (
-                      <p className="mt-0.5 text-[8px] text-slate-400 font-mono-tabular">
+                      <p className="mt-0.5 text-[8px] text-slate-400 font-mono-tabular leading-none">
                         Hits: {mission.collisions}/{mission.maxCollisions} max
                       </p>
                     )}
                   </div>
                 ) : telemetry.modeObjectiveText ? (
-                  <div className="w-full rounded-md border border-[#38BDF8]/45 bg-[#090C13]/88 px-2 py-1">
-                    <div className="flex items-center justify-between gap-1.5 text-[9px] sm:text-[10px]">
-                      <span className="flex items-center gap-1 font-semibold text-[#7DD3FC] truncate">
+                  <div className="w-[236px] sm:w-[272px] max-w-full rounded-md border border-[#38BDF8]/45 bg-[#090C13]/90 px-2 py-1">
+                    <div className="flex items-center justify-between gap-2 text-[9px] sm:text-[10px]">
+                      <span className="flex min-w-0 items-center gap-1 font-semibold text-[#7DD3FC]">
                         <Zap className="h-2.5 w-2.5 shrink-0 text-[#F59E0B]" />
                         <span className="truncate">{modeTitle}</span>
                       </span>
                       {telemetry.modeProgressRatio !== null && (
-                        <span className="font-mono-tabular text-white shrink-0">
+                        <span className="font-mono-tabular text-white shrink-0 whitespace-nowrap">
                           {Math.round(telemetry.modeProgressRatio * 100)}%
                         </span>
                       )}
@@ -643,7 +645,7 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
                       {telemetry.modeObjectiveText}
                     </p>
                     {telemetry.modeProgressRatio !== null && (
-                      <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-white/10">
+                      <div className="mt-0.5 h-1 w-full overflow-hidden rounded-full bg-white/10">
                         <div
                           className="h-full bg-[#38BDF8] transition-[width] duration-150"
                           style={{
@@ -655,14 +657,14 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
                   </div>
                 ) : trackedHudMission ? (
                   <div
-                    className={`w-full rounded-md border bg-[#090C13]/86 px-2 py-1 ${
+                    className={`w-[236px] sm:w-[272px] max-w-full rounded-md border bg-[#090C13]/90 px-2 py-1 ${
                       trackedHudMission.completed
                         ? 'border-[#10B981]/50'
                         : 'border-white/14'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-1.5 text-[9px]">
-                      <span className="flex items-center gap-1 font-semibold text-white truncate">
+                    <div className="flex items-center justify-between gap-2 text-[9px] sm:text-[10px]">
+                      <span className="flex min-w-0 items-center gap-1 font-semibold text-white">
                         <Target
                           className={`h-2.5 w-2.5 shrink-0 ${
                             trackedHudMission.completed
@@ -674,15 +676,16 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
                           {trackedHudMission.mission.title}
                         </span>
                       </span>
-                      <span className="font-mono-tabular text-[#F59E0B] font-semibold shrink-0">
+                      <span className="font-mono-tabular text-[#F59E0B] font-semibold shrink-0 whitespace-nowrap">
                         +
                         {(
                           trackedHudMission.mission.rewardCredits +
                           trackedHudMission.mission.difficultyBonusCredits
-                        ).toLocaleString()}
+                        ).toLocaleString()}{' '}
+                        CR
                       </span>
                     </div>
-                    <div className="mt-1 flex items-center gap-1.5">
+                    <div className="mt-0.5 flex items-center gap-1.5">
                       <div className="h-1 flex-1 overflow-hidden rounded-full bg-white/10">
                         <div
                           className={`h-full transition-[width] duration-150 ${
@@ -696,7 +699,7 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
                         />
                       </div>
                       <span
-                        className={`text-[8px] font-mono-tabular shrink-0 ${
+                        className={`text-[8.5px] sm:text-[9px] font-mono-tabular shrink-0 whitespace-nowrap leading-none ${
                           trackedHudMission.completed
                             ? 'text-[#34D399]'
                             : 'text-slate-300'
@@ -712,7 +715,7 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
               </>
             )}
 
-            {/* Live Mission / Daily / Achievement Completion Toast (Side-Anchored, Non-Blocking) */}
+            {/* Live Mission / Daily / Achievement Completion Toast (Compact & Zero Reward Truncation) */}
             <AnimatePresence>
               {liveNotification && !telemetry.isPaused && (
                 <motion.div
@@ -721,16 +724,21 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
                   animate={{ opacity: 1, x: 0, scale: 1 }}
                   exit={{ opacity: 0, x: -10, scale: 0.96 }}
                   transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-                  className="flex max-w-full items-center gap-1.5 sm:gap-2 rounded-md border border-[#10B981]/55 bg-[#0A1A15]/95 px-2 py-1 sm:px-3 sm:py-1.5 text-[10px] sm:text-xs shadow-lg"
+                  className="flex max-w-full items-center gap-1.5 sm:gap-2 rounded-md border border-[#10B981]/55 bg-[#0A1A15]/95 px-2 py-1 sm:px-2.5 sm:py-1.5 shadow-lg"
                 >
-                  <CheckCircle2 className="h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0 text-[#34D399]" />
-                  <div className="min-w-0">
-                    <p className="font-display font-semibold text-white leading-tight truncate">
+                  <CheckCircle2 className="h-3 w-3 sm:h-3.5 sm:w-3.5 shrink-0 text-[#34D399]" />
+                  <div className="min-w-0 flex-1">
+                    <p className="font-display text-[10px] sm:text-[11px] font-semibold text-white leading-tight truncate">
                       {liveNotification.title}
                     </p>
-                    <p className="text-[9px] sm:text-[10px] text-[#A7F3D0] font-mono-tabular truncate">
-                      {liveNotification.subtitle} · {liveNotification.rewardText}
-                    </p>
+                    <div className="mt-0.5 flex items-center justify-between gap-2 text-[9px] sm:text-[10px] font-mono-tabular leading-tight">
+                      <span className="min-w-0 truncate text-[#A7F3D0]">
+                        {liveNotification.subtitle}
+                      </span>
+                      <span className="shrink-0 whitespace-nowrap font-semibold text-[#FBBF24]">
+                        {liveNotification.rewardText}
+                      </span>
+                    </div>
                   </div>
                 </motion.div>
               )}
@@ -741,12 +749,12 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
               (telemetry.isWheelie || telemetry.nearMissCombo > 0) && (
                 <div className="flex flex-wrap items-center gap-1">
                   {telemetry.isWheelie && (
-                    <div className="rounded border border-[#E11D48]/60 bg-[#220A12]/90 px-1.5 py-0.5 text-[9px] sm:text-[10px] font-semibold text-[#FDA4AF] font-mono-tabular whitespace-nowrap">
+                    <div className="rounded border border-[#E11D48]/60 bg-[#220A12]/90 px-1.5 py-0.5 text-[9px] sm:text-[10px] font-semibold leading-none text-[#FDA4AF] font-mono-tabular whitespace-nowrap">
                       Wheelie {Math.round(telemetry.wheelieAngleDeg)}°
                     </div>
                   )}
                   {telemetry.nearMissCombo > 0 && (
-                    <div className="rounded border border-[#F59E0B]/45 bg-[#1B1408]/90 px-1.5 py-0.5 text-[9px] sm:text-[10px] font-semibold text-[#FBBF24] font-mono-tabular whitespace-nowrap">
+                    <div className="rounded border border-[#F59E0B]/45 bg-[#1B1408]/90 px-1.5 py-0.5 text-[9px] sm:text-[10px] font-semibold leading-none text-[#FBBF24] font-mono-tabular whitespace-nowrap">
                       Near Miss ×{telemetry.nearMissCombo}
                     </div>
                   )}
@@ -1415,7 +1423,7 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
       {isTouchHud ? (
         <div
           data-hud-zone="bottom-controls"
-          className="relative z-10 flex w-full items-end justify-between"
+          className="relative z-10 flex w-full shrink-0 items-end justify-between pb-0.5"
         >
           {/* BOTTOM LEFT: Dedicated Steering & Wheelie Cluster (Left, Right, Wheelie ONLY — zero crowding) */}
           <div
@@ -1513,7 +1521,7 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
               style={{ gap: layout.utilityGroupGap }}
             >
               {/* Indicators Sub-Group: Left / Hazard / Right */}
-              <div className="hud-glass-panel flex items-center gap-0.5 rounded-xl p-1">
+              <div className="hud-glass-panel flex items-center gap-0.5 rounded-xl p-0.5 sm:p-1">
                 <button
                   type="button"
                   data-hud-control="indicator-left"
@@ -1616,7 +1624,7 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
               </div>
 
               {/* Headlights Sub-Group: ON/OFF + High/Low Beam */}
-              <div className="hud-glass-panel flex items-center gap-0.5 rounded-xl p-1">
+              <div className="hud-glass-panel flex items-center gap-0.5 rounded-xl p-0.5 sm:p-1">
                 <button
                   type="button"
                   data-hud-control="headlight"
