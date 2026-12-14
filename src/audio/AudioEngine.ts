@@ -1,0 +1,969 @@
+import type { BikeHornConfig } from '../data/bikeLightingAudioConfig';
+import type { GameSettings } from '../types/game';
+
+export type EngineSoundProfile =
+  | 'inline4'
+  | 'v4'
+  | 'vtwin'
+  | 'triple'
+  | 'supercharged4';
+
+/**
+ * Procedural Web Audio Racing Sound Engine
+ * - 5 distinct motorcycle engine synthesis profiles (Inline-4, V4, V-Twin, Triple, Supercharged-4)
+ * - RPM-driven harmonic oscillators, intake roar, supercharger whine, & exhaust resonance
+ * - Hydraulic braking scrub / tire squeal synthesizer
+ * - Gear-shift crackle, high-speed wind rush, near-miss Doppler whoosh, impact thud
+ * - Procedural electronic synthwave racing background music sequencer with independent volume
+ */
+export class AudioEngine {
+  private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
+  private masterLimiter: DynamicsCompressorNode | null = null;
+  private engineGain: GainNode | null = null;
+  private sfxGain: GainNode | null = null;
+  private envGain: GainNode | null = null;
+  private hornBusGain: GainNode | null = null;
+  private musicGain: GainNode | null = null;
+
+  private oscPrimary: OscillatorNode | null = null;
+  private oscHarmonic: OscillatorNode | null = null;
+  private oscSub: OscillatorNode | null = null;
+  private oscWhine: OscillatorNode | null = null;
+  private engineFilter: BiquadFilterNode | null = null;
+  private whineGain: GainNode | null = null;
+
+  private windSource: AudioBufferSourceNode | null = null;
+  private windFilter: BiquadFilterNode | null = null;
+  private windGain: GainNode | null = null;
+
+  private brakeSource: AudioBufferSourceNode | null = null;
+  private brakeFilter: BiquadFilterNode | null = null;
+  private brakeGain: GainNode | null = null;
+
+  private roadSource: AudioBufferSourceNode | null = null;
+  private roadFilter: BiquadFilterNode | null = null;
+  private roadGain: GainNode | null = null;
+
+  private hornOscA: OscillatorNode | null = null;
+  private hornOscB: OscillatorNode | null = null;
+  private hornOscC: OscillatorNode | null = null;
+  private hornLowpass: BiquadFilterNode | null = null;
+  private hornPresence: BiquadFilterNode | null = null;
+  private hornGain: GainNode | null = null;
+  private hornActive = false;
+  private hornConfig: BikeHornConfig = {
+    bikeId: 'vortex-r299',
+    profileName: 'Vortex Twin-Disc Sport',
+    primaryHz: 425,
+    secondaryHz: 535,
+    overtoneHz: 1070,
+    waveformA: 'sawtooth',
+    waveformB: 'square',
+    lowpassHz: 3000,
+    presenceHz: 1420,
+    presenceGainDb: 5.2,
+    gain: 0.68,
+    engineDuckFactor: 0.8,
+  };
+
+  private sirenOscPrimary: OscillatorNode | null = null;
+  private sirenOscSecondary: OscillatorNode | null = null;
+  private sirenLfo: OscillatorNode | null = null;
+  private sirenLfoGain: GainNode | null = null;
+  private sirenFilter: BiquadFilterNode | null = null;
+  private sirenGain: GainNode | null = null;
+  private sirenActive = false;
+  private pursuitIntensity = 0;
+
+  private initialized = false;
+  private engineActive = false;
+  private musicActive = false;
+  private musicTimerId: number | null = null;
+  private musicStep = 0;
+
+  private profile: EngineSoundProfile = 'inline4';
+  private masterVolume = 0.72;
+  private engineVolume = 0.76;
+  private hornVolume = 0.94;
+  private sfxVolume = 0.8;
+  private environmentVolume = 0.78;
+  private musicVolume = 0.45;
+  private muted = false;
+
+  public setSettings(
+    settings: Pick<
+      GameSettings,
+      | 'masterVolume'
+      | 'engineVolume'
+      | 'sfxVolume'
+      | 'musicVolume'
+      | 'muted'
+    > & {
+      hornVolume?: number;
+      environmentVolume?: number;
+    },
+  ): void {
+    this.masterVolume = settings.masterVolume;
+    this.engineVolume = settings.engineVolume;
+    this.hornVolume = settings.hornVolume ?? this.hornVolume;
+    this.sfxVolume = settings.sfxVolume;
+    this.environmentVolume = settings.environmentVolume ?? settings.sfxVolume;
+    this.musicVolume = settings.musicVolume ?? 0.45;
+    this.muted = settings.muted;
+    this.applyGainLevels();
+  }
+
+  public setEngineProfile(profile: EngineSoundProfile): void {
+    this.profile = profile;
+    if (!this.oscPrimary || !this.oscHarmonic) return;
+
+    if (profile === 'v4') {
+      this.oscPrimary.type = 'sawtooth';
+      this.oscHarmonic.type = 'triangle';
+    } else if (profile === 'vtwin') {
+      this.oscPrimary.type = 'square';
+      this.oscHarmonic.type = 'sawtooth';
+    } else if (profile === 'triple') {
+      this.oscPrimary.type = 'sawtooth';
+      this.oscHarmonic.type = 'sine';
+    } else if (profile === 'supercharged4') {
+      this.oscPrimary.type = 'sawtooth';
+      this.oscHarmonic.type = 'square';
+    } else {
+      this.oscPrimary.type = 'sawtooth';
+      this.oscHarmonic.type = 'sawtooth';
+    }
+  }
+
+  public setBikeHornConfig(config: BikeHornConfig): void {
+    this.hornConfig = config;
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (this.hornOscA) {
+      this.hornOscA.type = config.waveformA;
+      this.hornOscA.frequency.setTargetAtTime(config.primaryHz, now, 0.01);
+    }
+    if (this.hornOscB) {
+      this.hornOscB.type = config.waveformB;
+      this.hornOscB.frequency.setTargetAtTime(config.secondaryHz, now, 0.01);
+    }
+    if (this.hornOscC) {
+      this.hornOscC.frequency.setTargetAtTime(config.overtoneHz, now, 0.01);
+    }
+    if (this.hornLowpass) {
+      this.hornLowpass.frequency.setTargetAtTime(config.lowpassHz, now, 0.01);
+    }
+    if (this.hornPresence) {
+      this.hornPresence.frequency.setTargetAtTime(config.presenceHz, now, 0.01);
+      this.hornPresence.gain.setTargetAtTime(config.presenceGainDb, now, 0.01);
+    }
+    if (this.hornActive && this.hornGain && !this.muted) {
+      this.hornGain.gain.setTargetAtTime(config.gain, now, 0.015);
+    }
+  }
+
+  public getBikeHornConfig(): BikeHornConfig {
+    return this.hornConfig;
+  }
+
+  public ensureStarted(): void {
+    if (this.initialized) {
+      if (this.ctx && this.ctx.state === 'suspended') {
+        void this.ctx.resume();
+      }
+      return;
+    }
+
+    if (typeof window === 'undefined') return;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext })
+        .webkitAudioContext;
+    if (!AudioCtx) return;
+
+    try {
+      const ctx = new AudioCtx();
+      this.ctx = ctx;
+
+      // Soft master peak limiter guarantees zero digital clipping even with full horn + high-RPM engine
+      const masterLimiter = ctx.createDynamicsCompressor();
+      masterLimiter.threshold.value = -4.5;
+      masterLimiter.knee.value = 12;
+      masterLimiter.ratio.value = 8;
+      masterLimiter.attack.value = 0.003;
+      masterLimiter.release.value = 0.14;
+      masterLimiter.connect(ctx.destination);
+
+      const masterGain = ctx.createGain();
+      const engineGain = ctx.createGain();
+      const sfxGain = ctx.createGain();
+      const envGain = ctx.createGain();
+      const hornBusGain = ctx.createGain();
+      const musicGain = ctx.createGain();
+
+      masterGain.connect(masterLimiter);
+      engineGain.connect(masterGain);
+      sfxGain.connect(masterGain);
+      envGain.connect(masterGain);
+      hornBusGain.connect(masterGain);
+      musicGain.connect(masterGain);
+
+      this.masterLimiter = masterLimiter;
+      this.masterGain = masterGain;
+      this.engineGain = engineGain;
+      this.sfxGain = sfxGain;
+      this.envGain = envGain;
+      this.hornBusGain = hornBusGain;
+      this.musicGain = musicGain;
+
+      // Engine harmonic synthesis chain
+      const engineFilter = ctx.createBiquadFilter();
+      engineFilter.type = 'lowpass';
+      engineFilter.frequency.value = 620;
+      engineFilter.Q.value = 3.2;
+      engineFilter.connect(engineGain);
+      this.engineFilter = engineFilter;
+
+      const oscPrimary = ctx.createOscillator();
+      const oscHarmonic = ctx.createOscillator();
+      const oscSub = ctx.createOscillator();
+      const oscWhine = ctx.createOscillator();
+
+      oscPrimary.type = 'sawtooth';
+      oscHarmonic.type = 'sawtooth';
+      oscSub.type = 'triangle';
+      oscWhine.type = 'sine';
+
+      const primaryGain = ctx.createGain();
+      primaryGain.gain.value = 0.24;
+      const harmonicGain = ctx.createGain();
+      harmonicGain.gain.value = 0.14;
+      const subGain = ctx.createGain();
+      subGain.gain.value = 0.2;
+      const whineGain = ctx.createGain();
+      whineGain.gain.value = 0.0;
+
+      oscPrimary.connect(primaryGain);
+      oscHarmonic.connect(harmonicGain);
+      oscSub.connect(subGain);
+      oscWhine.connect(whineGain);
+
+      primaryGain.connect(engineFilter);
+      harmonicGain.connect(engineFilter);
+      subGain.connect(engineFilter);
+      whineGain.connect(engineGain);
+
+      oscPrimary.start();
+      oscHarmonic.start();
+      oscSub.start();
+      oscWhine.start();
+
+      this.oscPrimary = oscPrimary;
+      this.oscHarmonic = oscHarmonic;
+      this.oscSub = oscSub;
+      this.oscWhine = oscWhine;
+      this.whineGain = whineGain;
+
+      // Shared white noise buffer for wind rush & braking rotor/tire scrub
+      const noiseLen = ctx.sampleRate * 2;
+      const noiseBuf = ctx.createBuffer(1, noiseLen, ctx.sampleRate);
+      const data = noiseBuf.getChannelData(0);
+      for (let i = 0; i < noiseLen; i += 1) {
+        data[i] = Math.random() * 2 - 1;
+      }
+
+      // Wind rush layer
+      const windSource = ctx.createBufferSource();
+      windSource.buffer = noiseBuf;
+      windSource.loop = true;
+
+      const windFilter = ctx.createBiquadFilter();
+      windFilter.type = 'bandpass';
+      windFilter.frequency.value = 480;
+      windFilter.Q.value = 0.7;
+
+      const windGain = ctx.createGain();
+      windGain.gain.value = 0;
+
+      windSource.connect(windFilter);
+      windFilter.connect(windGain);
+      windGain.connect(envGain);
+      windSource.start();
+
+      this.windSource = windSource;
+      this.windFilter = windFilter;
+      this.windGain = windGain;
+
+      // Braking disc/tire scrub layer
+      const brakeSource = ctx.createBufferSource();
+      brakeSource.buffer = noiseBuf;
+      brakeSource.loop = true;
+
+      const brakeFilter = ctx.createBiquadFilter();
+      brakeFilter.type = 'bandpass';
+      brakeFilter.frequency.value = 1450;
+      brakeFilter.Q.value = 3.6;
+
+      const brakeGain = ctx.createGain();
+      brakeGain.gain.value = 0;
+
+      brakeSource.connect(brakeFilter);
+      brakeFilter.connect(brakeGain);
+      brakeGain.connect(sfxGain);
+      brakeSource.start();
+
+      this.brakeSource = brakeSource;
+      this.brakeFilter = brakeFilter;
+      this.brakeGain = brakeGain;
+
+      // Road & tire surface rolling layer (dry asphalt hum + wet tarmac hiss)
+      const roadSource = ctx.createBufferSource();
+      roadSource.buffer = noiseBuf;
+      roadSource.loop = true;
+
+      const roadFilter = ctx.createBiquadFilter();
+      roadFilter.type = 'bandpass';
+      roadFilter.frequency.value = 185;
+      roadFilter.Q.value = 0.85;
+
+      const roadGain = ctx.createGain();
+      roadGain.gain.value = 0;
+
+      roadSource.connect(roadFilter);
+      roadFilter.connect(roadGain);
+      roadGain.connect(envGain);
+      roadSource.start();
+
+      this.roadSource = roadSource;
+      this.roadFilter = roadFilter;
+      this.roadGain = roadGain;
+
+      // High-output, distortion-free 3-oscillator motorcycle horn chain (bike-specific voicing)
+      const hornOscA = ctx.createOscillator();
+      const hornOscB = ctx.createOscillator();
+      const hornOscC = ctx.createOscillator();
+      const hornMixA = ctx.createGain();
+      const hornMixB = ctx.createGain();
+      const hornMixC = ctx.createGain();
+      const hornLowpass = ctx.createBiquadFilter();
+      const hornPresence = ctx.createBiquadFilter();
+      const hornGain = ctx.createGain();
+
+      hornOscA.type = this.hornConfig.waveformA;
+      hornOscA.frequency.value = this.hornConfig.primaryHz;
+      hornOscB.type = this.hornConfig.waveformB;
+      hornOscB.frequency.value = this.hornConfig.secondaryHz;
+      hornOscC.type = 'triangle';
+      hornOscC.frequency.value = this.hornConfig.overtoneHz;
+
+      hornMixA.gain.value = 0.52;
+      hornMixB.gain.value = 0.46;
+      hornMixC.gain.value = 0.22;
+
+      hornLowpass.type = 'lowpass';
+      hornLowpass.frequency.value = this.hornConfig.lowpassHz;
+      hornLowpass.Q.value = 1.1;
+
+      hornPresence.type = 'peaking';
+      hornPresence.frequency.value = this.hornConfig.presenceHz;
+      hornPresence.Q.value = 1.6;
+      hornPresence.gain.value = this.hornConfig.presenceGainDb;
+
+      hornGain.gain.value = 0;
+
+      hornOscA.connect(hornMixA);
+      hornOscB.connect(hornMixB);
+      hornOscC.connect(hornMixC);
+      hornMixA.connect(hornLowpass);
+      hornMixB.connect(hornLowpass);
+      hornMixC.connect(hornLowpass);
+      hornLowpass.connect(hornPresence);
+      hornPresence.connect(hornGain);
+      hornGain.connect(hornBusGain);
+
+      hornOscA.start();
+      hornOscB.start();
+      hornOscC.start();
+
+      this.hornOscA = hornOscA;
+      this.hornOscB = hornOscB;
+      this.hornOscC = hornOscC;
+      this.hornLowpass = hornLowpass;
+      this.hornPresence = hornPresence;
+      this.hornGain = hornGain;
+
+      // Police pursuit dual-tone siren synthesizer (routed through sfxGain)
+      const sirenOscPrimary = ctx.createOscillator();
+      const sirenOscSecondary = ctx.createOscillator();
+      const sirenLfo = ctx.createOscillator();
+      const sirenLfoGain = ctx.createGain();
+      const sirenFilter = ctx.createBiquadFilter();
+      const sirenGain = ctx.createGain();
+
+      sirenOscPrimary.type = 'sawtooth';
+      sirenOscPrimary.frequency.value = 840;
+      sirenOscSecondary.type = 'triangle';
+      sirenOscSecondary.frequency.value = 1120;
+
+      sirenLfo.type = 'sine';
+      sirenLfo.frequency.value = 0.72; // wail cycle, speeds up to yelp at higher wanted levels
+      sirenLfoGain.gain.value = 260;
+
+      sirenFilter.type = 'bandpass';
+      sirenFilter.frequency.value = 1180;
+      sirenFilter.Q.value = 2.1;
+
+      sirenGain.gain.value = 0;
+
+      sirenLfo.connect(sirenLfoGain);
+      sirenLfoGain.connect(sirenOscPrimary.frequency);
+      sirenLfoGain.connect(sirenOscSecondary.frequency);
+
+      const sirenMix1 = ctx.createGain();
+      sirenMix1.gain.value = 0.55;
+      const sirenMix2 = ctx.createGain();
+      sirenMix2.gain.value = 0.3;
+
+      sirenOscPrimary.connect(sirenMix1);
+      sirenOscSecondary.connect(sirenMix2);
+      sirenMix1.connect(sirenFilter);
+      sirenMix2.connect(sirenFilter);
+      sirenFilter.connect(sirenGain);
+      sirenGain.connect(sfxGain);
+
+      sirenOscPrimary.start();
+      sirenOscSecondary.start();
+      sirenLfo.start();
+
+      this.sirenOscPrimary = sirenOscPrimary;
+      this.sirenOscSecondary = sirenOscSecondary;
+      this.sirenLfo = sirenLfo;
+      this.sirenLfoGain = sirenLfoGain;
+      this.sirenFilter = sirenFilter;
+      this.sirenGain = sirenGain;
+
+      this.initialized = true;
+      this.setEngineProfile(this.profile);
+      this.applyGainLevels();
+
+      if (this.musicActive) {
+        this.startMusicLoop();
+      }
+    } catch {
+      this.initialized = false;
+    }
+  }
+
+  private applyGainLevels(): void {
+    if (
+      !this.ctx ||
+      !this.masterGain ||
+      !this.engineGain ||
+      !this.sfxGain ||
+      !this.envGain ||
+      !this.hornBusGain ||
+      !this.musicGain
+    ) {
+      return;
+    }
+    const now = this.ctx.currentTime;
+    const master = this.muted ? 0 : this.masterVolume;
+    const engineDuck = this.hornActive ? this.hornConfig.engineDuckFactor : 1.0;
+    this.masterGain.gain.setTargetAtTime(master, now, 0.03);
+    this.engineGain.gain.setTargetAtTime(
+      this.engineActive ? this.engineVolume * 0.52 * engineDuck : 0,
+      now,
+      0.04,
+    );
+    this.sfxGain.gain.setTargetAtTime(this.sfxVolume * 0.76, now, 0.04);
+    this.envGain.gain.setTargetAtTime(this.environmentVolume * 0.85, now, 0.05);
+    // Dedicated loud horn bus controlled cleanly by hornVolume (never buried by engine/wind, soft-limited)
+    const hornBusLevel = this.muted
+      ? 0
+      : Math.max(0, Math.min(1.24, this.hornVolume * 1.24));
+    this.hornBusGain.gain.setTargetAtTime(hornBusLevel, now, 0.02);
+    this.musicGain.gain.setTargetAtTime(
+      this.musicActive ? this.musicVolume * 0.34 : 0,
+      now,
+      0.12,
+    );
+  }
+
+  public setEngineRunning(running: boolean): void {
+    this.engineActive = running;
+    if (!running) {
+      this.hornActive = false;
+      this.sirenActive = false;
+      this.pursuitIntensity = 0;
+    }
+    this.applyGainLevels();
+    if (!running && this.ctx) {
+      const now = this.ctx.currentTime;
+      this.windGain?.gain.setTargetAtTime(0, now, 0.08);
+      this.brakeGain?.gain.setTargetAtTime(0, now, 0.05);
+      this.roadGain?.gain.setTargetAtTime(0, now, 0.08);
+      this.hornGain?.gain.setTargetAtTime(0, now, 0.02);
+      this.sirenGain?.gain.setTargetAtTime(0, now, 0.08);
+    }
+  }
+
+  public setHornActive(active: boolean): void {
+    if (active && (!this.initialized || this.ctx?.state === 'suspended')) {
+      this.ensureStarted();
+    }
+    const wasActive = this.hornActive;
+    this.hornActive = active;
+    if (!this.initialized || !this.ctx || !this.hornGain) return;
+    if (wasActive === active && this.ctx.state === 'running') return;
+    const now = this.ctx.currentTime;
+    const targetGain = active && !this.muted ? this.hornConfig.gain : 0;
+    this.hornGain.gain.cancelScheduledValues(now);
+    // Instant punchy onset (8ms) and clean non-clicking release (22ms)
+    this.hornGain.gain.setTargetAtTime(targetGain, now, active ? 0.008 : 0.022);
+    // Gently duck engine while horn is held so horn cuts clearly through high-RPM exhaust & wind
+    this.applyGainLevels();
+  }
+
+  public playIndicatorTick(blinkOn: boolean): void {
+    if (!this.initialized || !this.ctx || !this.sfxGain || this.muted) return;
+    if (this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(blinkOn ? 1850 : 1320, now);
+    osc.frequency.exponentialRampToValueAtTime(blinkOn ? 920 : 680, now + 0.014);
+    gain.gain.setValueAtTime(0.048, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.016);
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.02);
+  }
+
+  public setPoliceSiren(
+    active: boolean,
+    proximity01 = 0,
+    wantedLevel = 1,
+  ): void {
+    this.sirenActive = active;
+    this.pursuitIntensity = active
+      ? Math.max(0.2, Math.min(1, wantedLevel / 5))
+      : 0;
+
+    if (
+      !this.initialized ||
+      !this.ctx ||
+      !this.sirenGain ||
+      !this.sirenLfo ||
+      !this.sirenLfoGain ||
+      !this.sirenFilter ||
+      !this.sirenOscPrimary ||
+      !this.sirenOscSecondary
+    ) {
+      return;
+    }
+
+    const now = this.ctx.currentTime;
+    if (!active || this.muted) {
+      this.sirenGain.gain.setTargetAtTime(0, now, 0.09);
+      return;
+    }
+
+    const prox = Math.max(0, Math.min(1, proximity01));
+    const lvl = Math.max(1, Math.min(5, wantedLevel));
+
+    // Escalate from slower highway wail (L1-L2) to urgent dual-tone yelp (L3-L5)
+    const lfoHz = lvl >= 4 ? 2.15 : lvl === 3 ? 1.45 : 0.78 + lvl * 0.12;
+    const sweepHz = lvl >= 4 ? 320 : 250;
+    const base1 = 760 + prox * 110 + (lvl - 1) * 18;
+    const base2 = 1040 + prox * 130 + (lvl - 1) * 24;
+    const cutoff = 760 + prox * 1250;
+    const gainLevel = (0.028 + prox * 0.115) * (0.88 + lvl * 0.04);
+
+    this.sirenLfo.frequency.setTargetAtTime(lfoHz, now, 0.14);
+    this.sirenLfoGain.gain.setTargetAtTime(sweepHz, now, 0.14);
+    this.sirenOscPrimary.frequency.setTargetAtTime(base1, now, 0.08);
+    this.sirenOscSecondary.frequency.setTargetAtTime(base2, now, 0.08);
+    this.sirenFilter.frequency.setTargetAtTime(cutoff, now, 0.08);
+    this.sirenGain.gain.setTargetAtTime(gainLevel, now, 0.08);
+  }
+
+  public playPoliceAlert(kind: 'wanted-up' | 'escaped' | 'busted'): void {
+    if (!this.initialized || !this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+
+    if (kind === 'wanted-up') {
+      // Crisp two-tone tactical police dispatch chirp
+      [920, 1240].forEach((freq, i) => {
+        const t0 = now + i * 0.1;
+        const osc = this.ctx!.createOscillator();
+        const gain = this.ctx!.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, t0);
+        gain.gain.setValueAtTime(0.001, t0);
+        gain.gain.linearRampToValueAtTime(0.18, t0 + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.11);
+        osc.connect(gain);
+        gain.connect(this.sfxGain!);
+        osc.start(t0);
+        osc.stop(t0 + 0.12);
+      });
+    } else if (kind === 'escaped') {
+      // Bright triumphant escape chord
+      [523.25, 659.25, 783.99, 1046.5].forEach((freq, i) => {
+        const t0 = now + i * 0.065;
+        const osc = this.ctx!.createOscillator();
+        const gain = this.ctx!.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, t0);
+        gain.gain.setValueAtTime(0.001, t0);
+        gain.gain.linearRampToValueAtTime(0.16, t0 + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.42);
+        osc.connect(gain);
+        gain.connect(this.sfxGain!);
+        osc.start(t0);
+        osc.stop(t0 + 0.44);
+      });
+    } else {
+      // Heavy descending busted interceptor tone
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(340, now);
+      osc.frequency.exponentialRampToValueAtTime(92, now + 0.46);
+      gain.gain.setValueAtTime(0.24, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
+      osc.connect(gain);
+      gain.connect(this.sfxGain);
+      osc.start(now);
+      osc.stop(now + 0.5);
+    }
+  }
+
+  public setMusicPlaying(playing: boolean): void {
+    this.musicActive = playing;
+    this.applyGainLevels();
+    if (playing && this.initialized) {
+      this.startMusicLoop();
+    } else if (!playing) {
+      this.stopMusicLoop();
+    }
+  }
+
+  private startMusicLoop(): void {
+    if (this.musicTimerId !== null) return;
+    // Energetic 132 BPM driving synthwave racing arpeggio + sub-bass pulse
+    const bassNotes = [55, 55, 65.41, 65.41, 73.42, 73.42, 65.41, 49.0]; // A1, C2, D2, C2, G1
+    const leadNotes = [
+      220, 261.63, 329.63, 392.0, 329.63, 261.63, 293.66, 329.63,
+      220, 261.63, 329.63, 440.0, 392.0, 329.63, 293.66, 261.63,
+    ];
+
+    const stepMs = Math.round((60 / 132 / 2) * 1000); // 8th-note groove (~227ms)
+    this.musicTimerId = window.setInterval(() => {
+      if (
+        !this.ctx ||
+        !this.musicGain ||
+        !this.musicActive ||
+        this.muted ||
+        this.musicVolume <= 0.01 ||
+        this.ctx.state !== 'running'
+      ) {
+        return;
+      }
+
+      const now = this.ctx.currentTime;
+      const step = this.musicStep % 16;
+      const barIdx = Math.floor(step / 2) % bassNotes.length;
+
+      // Driving synthwave sub-bass pulse
+      const bassOsc = this.ctx.createOscillator();
+      const bassFilter = this.ctx.createBiquadFilter();
+      const bassEnv = this.ctx.createGain();
+      bassOsc.type = 'sawtooth';
+      bassOsc.frequency.setValueAtTime(bassNotes[barIdx], now);
+      bassFilter.type = 'lowpass';
+      bassFilter.frequency.setValueAtTime(360, now);
+      bassFilter.frequency.exponentialRampToValueAtTime(140, now + 0.18);
+
+      bassEnv.gain.setValueAtTime(0.001, now);
+      bassEnv.gain.linearRampToValueAtTime(0.26, now + 0.015);
+      bassEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+
+      bassOsc.connect(bassFilter);
+      bassFilter.connect(bassEnv);
+      bassEnv.connect(this.musicGain);
+      bassOsc.start(now);
+      bassOsc.stop(now + 0.21);
+
+      // Clean electronic lead pulse on accented steps
+      if (step % 2 === 0 || step % 4 === 3) {
+        const leadOsc = this.ctx.createOscillator();
+        const leadEnv = this.ctx.createGain();
+        leadOsc.type = 'triangle';
+        leadOsc.frequency.setValueAtTime(leadNotes[step], now);
+        leadEnv.gain.setValueAtTime(0.001, now);
+        leadEnv.gain.linearRampToValueAtTime(0.12, now + 0.012);
+        leadEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.17);
+        leadOsc.connect(leadEnv);
+        leadEnv.connect(this.musicGain);
+        leadOsc.start(now);
+        leadOsc.stop(now + 0.18);
+      }
+
+      // Kick drum thump on quarter beats (steps 0, 2, 4, 6, ...)
+      if (step % 2 === 0) {
+        const kickOsc = this.ctx.createOscillator();
+        const kickEnv = this.ctx.createGain();
+        kickOsc.type = 'sine';
+        kickOsc.frequency.setValueAtTime(118, now);
+        kickOsc.frequency.exponentialRampToValueAtTime(38, now + 0.09);
+        kickEnv.gain.setValueAtTime(0.32, now);
+        kickEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+        kickOsc.connect(kickEnv);
+        kickEnv.connect(this.musicGain);
+        kickOsc.start(now);
+        kickOsc.stop(now + 0.12);
+      }
+
+      // Dynamic pursuit tension pulse during active Police Chase
+      if (this.pursuitIntensity > 0 && step % 2 === 1) {
+        const tensionOsc = this.ctx.createOscillator();
+        const tensionEnv = this.ctx.createGain();
+        tensionOsc.type = 'square';
+        tensionOsc.frequency.setValueAtTime(
+          step % 4 === 3 ? 660 : 440,
+          now,
+        );
+        tensionEnv.gain.setValueAtTime(0.001, now);
+        tensionEnv.gain.linearRampToValueAtTime(
+          0.055 * this.pursuitIntensity,
+          now + 0.008,
+        );
+        tensionEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+        tensionOsc.connect(tensionEnv);
+        tensionEnv.connect(this.musicGain);
+        tensionOsc.start(now);
+        tensionOsc.stop(now + 0.085);
+      }
+
+      this.musicStep += 1;
+    }, stepMs);
+  }
+
+  private stopMusicLoop(): void {
+    if (this.musicTimerId !== null) {
+      window.clearInterval(this.musicTimerId);
+      this.musicTimerId = null;
+    }
+  }
+
+  public updateTelemetry(
+    rpm: number,
+    redlineRpm: number,
+    throttle: number,
+    speedKmh: number,
+    nitrousActive: boolean,
+    brakeIntensity = 0,
+    isWet = false,
+  ): void {
+    if (!this.initialized || !this.ctx || !this.engineActive) return;
+    if (
+      !this.oscPrimary ||
+      !this.oscHarmonic ||
+      !this.oscSub ||
+      !this.oscWhine ||
+      !this.engineFilter ||
+      !this.whineGain ||
+      !this.windFilter ||
+      !this.windGain ||
+      !this.brakeFilter ||
+      !this.brakeGain
+    ) {
+      return;
+    }
+
+    const now = this.ctx.currentTime;
+    const rpmNorm = Math.max(0.08, Math.min(1.08, rpm / Math.max(4000, redlineRpm)));
+
+    // Distinct acoustic fundamental & harmonic multipliers per engine configuration
+    let baseFreq = 58 + rpmNorm * 290;
+    let harmonicRatio = 2.0;
+    let subRatio = 0.5;
+    let whineAmt = 0.0;
+
+    if (this.profile === 'v4') {
+      baseFreq = 50 + rpmNorm * 245;
+      harmonicRatio = 1.5;
+      subRatio = 0.5;
+    } else if (this.profile === 'vtwin') {
+      baseFreq = 38 + rpmNorm * 185;
+      harmonicRatio = 1.33;
+      subRatio = 0.5;
+    } else if (this.profile === 'triple') {
+      baseFreq = 52 + rpmNorm * 265;
+      harmonicRatio = 1.75;
+      subRatio = 0.5;
+    } else if (this.profile === 'supercharged4') {
+      baseFreq = 56 + rpmNorm * 278;
+      harmonicRatio = 2.02;
+      whineAmt = 0.045 + rpmNorm * 0.095;
+    }
+
+    const boostMult = nitrousActive ? 1.07 : 1.0;
+
+    this.oscPrimary.frequency.setTargetAtTime(baseFreq * boostMult, now, 0.028);
+    this.oscHarmonic.frequency.setTargetAtTime(
+      baseFreq * harmonicRatio * boostMult,
+      now,
+      0.028,
+    );
+    this.oscSub.frequency.setTargetAtTime(baseFreq * subRatio, now, 0.032);
+    this.oscWhine.frequency.setTargetAtTime(
+      760 + rpmNorm * 2450 + (nitrousActive ? 440 : 0),
+      now,
+      0.03,
+    );
+
+    const filterCutoff =
+      310 + rpmNorm * 1880 + throttle * 740 + (nitrousActive ? 650 : 0);
+    this.engineFilter.frequency.setTargetAtTime(filterCutoff, now, 0.04);
+    this.whineGain.gain.setTargetAtTime(
+      whineAmt + (nitrousActive ? 0.055 : 0),
+      now,
+      0.05,
+    );
+
+    // Velocity-driven wind rush above 70 km/h
+    const windRatio = Math.max(0, Math.min(1, (speedKmh - 65) / 260));
+    this.windFilter.frequency.setTargetAtTime(340 + windRatio * 1250, now, 0.06);
+    this.windGain.gain.setTargetAtTime(windRatio * 0.24, now, 0.06);
+
+    // Tire & asphalt surface rolling sound (low dry tire hum, higher wet water-spray hiss)
+    if (this.roadFilter && this.roadGain) {
+      const rollRatio = Math.max(0, Math.min(1, (speedKmh - 18) / 240));
+      const roadFreq = isWet ? 620 + rollRatio * 1350 : 140 + rollRatio * 290;
+      const roadVol = rollRatio * (isWet ? 0.14 : 0.085);
+      this.roadFilter.frequency.setTargetAtTime(roadFreq, now, 0.07);
+      this.roadGain.gain.setTargetAtTime(roadVol, now, 0.07);
+    }
+
+    // Braking disc/tire scrub sound when decelerating above 35 km/h
+    const activeBrake =
+      brakeIntensity > 0.12 && speedKmh > 35
+        ? brakeIntensity * Math.min(1, speedKmh / 160)
+        : 0;
+    this.brakeFilter.frequency.setTargetAtTime(
+      1150 + Math.min(900, speedKmh * 3.2),
+      now,
+      0.04,
+    );
+    this.brakeGain.gain.setTargetAtTime(activeBrake * 0.16, now, 0.04);
+  }
+
+  public playGearShift(upshift: boolean): void {
+    if (!this.initialized || !this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(upshift ? 185 : 240, now);
+    osc.frequency.exponentialRampToValueAtTime(upshift ? 68 : 110, now + 0.09);
+
+    gain.gain.setValueAtTime(0.24, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.11);
+  }
+
+  public playNearMiss(): void {
+    if (!this.initialized || !this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(520, now);
+    osc.frequency.exponentialRampToValueAtTime(165, now + 0.24);
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.28, now + 0.04);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.26);
+  }
+
+  public playImpact(): void {
+    if (!this.initialized || !this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(115, now);
+    osc.frequency.exponentialRampToValueAtTime(28, now + 0.28);
+
+    gain.gain.setValueAtTime(0.42, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.32);
+  }
+
+  public playUiClick(kind: 'select' | 'confirm' | 'back' = 'select'): void {
+    this.ensureStarted();
+    if (!this.initialized || !this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    const startFreq = kind === 'confirm' ? 860 : kind === 'back' ? 520 : 720;
+    const endFreq = kind === 'confirm' ? 540 : kind === 'back' ? 310 : 420;
+    osc.frequency.setValueAtTime(startFreq, now);
+    osc.frequency.exponentialRampToValueAtTime(endFreq, now + 0.045);
+    gain.gain.setValueAtTime(0.09, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.055);
+  }
+
+  public dispose(): void {
+    this.stopMusicLoop();
+    try {
+      this.oscPrimary?.stop();
+      this.oscHarmonic?.stop();
+      this.oscSub?.stop();
+      this.oscWhine?.stop();
+      this.windSource?.stop();
+      this.brakeSource?.stop();
+      this.roadSource?.stop();
+      this.hornOscA?.stop();
+      this.hornOscB?.stop();
+      this.hornOscC?.stop();
+      this.sirenOscPrimary?.stop();
+      this.sirenOscSecondary?.stop();
+      this.sirenLfo?.stop();
+      this.masterLimiter?.disconnect();
+      void this.ctx?.close();
+    } catch {
+      // Ignore already-stopped nodes
+    }
+    this.initialized = false;
+    this.hornActive = false;
+    this.sirenActive = false;
+    this.pursuitIntensity = 0;
+    this.ctx = null;
+  }
+}

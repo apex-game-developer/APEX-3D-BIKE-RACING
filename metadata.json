@@ -1,0 +1,8 @@
+{
+  "name": "APEX VELOCITY 3D – SUPERBIKE LEGENDS",
+  "description": "A modular 3D superbike racing game built with React and Three.js featuring a live metropolitan expressway, showroom paddock, realistic motorcycle physics, traffic AI, procedural audio, and career progression.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
