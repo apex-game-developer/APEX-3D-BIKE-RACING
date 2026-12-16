@@ -1,5 +1,63 @@
 import * as THREE from 'three';
-import type { EnvironmentId, TimeOfDay, WeatherMode } from '../types/game';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import type {
+  EnvironmentId,
+  ResolvedGraphicsTier,
+  TimeOfDay,
+  WeatherMode,
+} from '../types/game';
+
+const _bakeMat4 = new THREE.Matrix4();
+const _bakePos = new THREE.Vector3();
+const _bakeQuat = new THREE.Quaternion();
+const _bakeEuler = new THREE.Euler();
+const _bakeScale = new THREE.Vector3(1, 1, 1);
+
+function bakeGeoTransform(
+  template: THREE.BufferGeometry,
+  px = 0,
+  py = 0,
+  pz = 0,
+  rx = 0,
+  ry = 0,
+  rz = 0,
+  sx = 1,
+  sy = 1,
+  sz = 1,
+): THREE.BufferGeometry {
+  const g = template.clone();
+  _bakePos.set(px, py, pz);
+  _bakeEuler.set(rx, ry, rz);
+  _bakeQuat.setFromEuler(_bakeEuler);
+  _bakeScale.set(sx, sy, sz);
+  _bakeMat4.compose(_bakePos, _bakeQuat, _bakeScale);
+  g.applyMatrix4(_bakeMat4);
+  return g;
+}
+
+function mergeBucketGeos(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  if (geos.length === 1) return geos[0];
+  let hasIndexed = false;
+  let hasNonIndexed = false;
+  for (let i = 0; i < geos.length; i += 1) {
+    if (geos[i].index) hasIndexed = true;
+    else hasNonIndexed = true;
+  }
+  const list =
+    hasIndexed && hasNonIndexed
+      ? geos.map((g) => (g.index ? g.toNonIndexed() : g))
+      : geos;
+  const merged = mergeGeometries(list, false);
+  for (let i = 0; i < geos.length; i += 1) {
+    geos[i].dispose();
+  }
+  if (list !== geos) {
+    for (let i = 0; i < list.length; i += 1) {
+      if (geos.indexOf(list[i]) === -1) list[i].dispose();
+    }
+  }
+  return merged;
+}
 
 interface AtmospherePalette {
   skyTop: number;
@@ -127,6 +185,9 @@ export class CityEnvironment {
   private desertClusters: THREE.Group[] = [];
   private coastalClusters: THREE.Group[] = [];
   private futuristicClusters: THREE.Group[] = [];
+  private activeClusters: THREE.Group[] = [];
+  private secondaryDetailMeshes: THREE.Object3D[] = [];
+  private detailLevel: ResolvedGraphicsTier = 'high';
 
   // 3D Rain streak particle system (zero-GC pre-allocated Float32Array)
   private rainLines!: THREE.LineSegments;
@@ -137,6 +198,8 @@ export class CityEnvironment {
   // Showroom turntable elements
   public readonly turntableGroup = new THREE.Group();
   private showroomAccentRingMat: THREE.MeshStandardMaterial;
+  private showroomSecondaryRingMat: THREE.MeshStandardMaterial;
+  private showroomPillarStripMat: THREE.MeshStandardMaterial;
 
   private activeEnvironment: EnvironmentId = 'metropolitan';
   private activeTimeOfDay: TimeOfDay = 'sunset';
@@ -206,9 +269,23 @@ export class CityEnvironment {
     this.showroomAccentRingMat = new THREE.MeshStandardMaterial({
       color: 0xe11d48,
       emissive: 0xe11d48,
-      emissiveIntensity: 1.4,
-      roughness: 0.25,
-      metalness: 0.5,
+      emissiveIntensity: 2.1,
+      roughness: 0.2,
+      metalness: 0.55,
+    });
+    this.showroomSecondaryRingMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x38bdf8,
+      emissiveIntensity: 1.5,
+      roughness: 0.22,
+      metalness: 0.55,
+    });
+    this.showroomPillarStripMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x38bdf8,
+      emissiveIntensity: 1.45,
+      roughness: 0.2,
+      metalness: 0.4,
     });
     this.buildShowroomPavilion();
     this.showroomGroup.visible = false;
@@ -571,11 +648,86 @@ export class CityEnvironment {
 
     // Underside structural slab top face sits at Y = -0.24 (0.26m below road surface -> zero Z-fighting!)
     const deckSlabGeo = new THREE.BoxGeometry(24.6, 1.16, SEGMENT_LENGTH);
-    const barrierGeo = new THREE.BoxGeometry(0.65, 1.05, SEGMENT_LENGTH);
-    const railGeo = new THREE.BoxGeometry(0.16, 0.2, SEGMENT_LENGTH);
-    const poleGeo = new THREE.CylinderGeometry(0.11, 0.16, 8.2, 8);
-    const armGeo = new THREE.BoxGeometry(2.6, 0.12, 0.14);
-    const fixtureGeo = new THREE.BoxGeometry(0.9, 0.1, 0.35);
+    const barrierGeoTpl = new THREE.BoxGeometry(0.65, 1.05, SEGMENT_LENGTH);
+    const railGeoTpl = new THREE.BoxGeometry(0.16, 0.2, SEGMENT_LENGTH);
+    const pierGeoTpl = new THREE.BoxGeometry(14, 6.2, 1.6);
+    const poleGeoTpl = new THREE.CylinderGeometry(0.11, 0.16, 8.2, 8);
+    const armGeoTpl = new THREE.BoxGeometry(2.6, 0.12, 0.14);
+    const fixtureGeoTpl = new THREE.BoxGeometry(0.9, 0.1, 0.35);
+
+    const pillarGeoTpl = new THREE.BoxGeometry(0.55, 8.8, 0.7);
+    const crossBeamGeoTpl = new THREE.BoxGeometry(24.0, 0.9, 0.85);
+    const signPanelGeo = new THREE.BoxGeometry(10.5, 1.65, 0.14);
+    const trimStripGeo = new THREE.BoxGeometry(10.5, 0.08, 0.16);
+    const gantryFrameGeo = mergeBucketGeos([
+      bakeGeoTransform(pillarGeoTpl, -11.7, 4.4, 0),
+      bakeGeoTransform(pillarGeoTpl, 11.7, 4.4, 0),
+      bakeGeoTransform(crossBeamGeoTpl, 0, 8.55, 0),
+    ]);
+
+    const archDarkMat = new THREE.MeshStandardMaterial({
+      color: 0x101522,
+      roughness: 0.25,
+      metalness: 0.85,
+    });
+    const pylonGeoTpl = new THREE.BoxGeometry(0.9, 10.5, 1.4);
+    const topBridgeGeoTpl = new THREE.BoxGeometry(23.2, 1.1, 1.5);
+    const stripGeoTpl = new THREE.BoxGeometry(0.18, 9.6, 0.25);
+    const portalDarkGeo = mergeBucketGeos([
+      bakeGeoTransform(pylonGeoTpl, -11.8, 5.2, 0, 0, 0, -0.12),
+      bakeGeoTransform(pylonGeoTpl, 11.8, 5.2, 0, 0, 0, 0.12),
+      bakeGeoTransform(topBridgeGeoTpl, 0, 10.2, 0),
+    ]);
+    const portalCyanGeo = mergeBucketGeos([
+      bakeGeoTransform(stripGeoTpl, -11.8 + 0.42, 5.0, 0.65, 0, 0, -0.12),
+      bakeGeoTransform(stripGeoTpl, 11.8 - 0.42, 5.0, 0.65, 0, 0, 0.12),
+    ]);
+    const portalTopGlowGeo = new THREE.BoxGeometry(21.6, 0.2, 0.28);
+
+    // Pre-merged per-segment barrier, pier, rail, pole/arm, and lamp fixture geometries shared across all 8 segments
+    const mergedBarriersGeo = mergeBucketGeos([
+      bakeGeoTransform(barrierGeoTpl, -11.1, 0.52, 0),
+      bakeGeoTransform(barrierGeoTpl, 11.1, 0.52, 0),
+      bakeGeoTransform(pierGeoTpl, 0, -4.4, -SEGMENT_LENGTH * 0.25),
+      bakeGeoTransform(pierGeoTpl, 0, -4.4, SEGMENT_LENGTH * 0.25),
+    ]);
+    const railBucket: THREE.BufferGeometry[] = [
+      bakeGeoTransform(railGeoTpl, -11.1 + 0.34, 0.86, 0),
+      bakeGeoTransform(railGeoTpl, 11.1 - 0.34, 0.86, 0),
+    ];
+    const fixtureBucket: THREE.BufferGeometry[] = [];
+    for (let zOff = -SEGMENT_LENGTH / 2 + 15; zOff < SEGMENT_LENGTH / 2; zOff += 30) {
+      [-11.3, 11.3].forEach((sideX) => {
+        railBucket.push(bakeGeoTransform(poleGeoTpl, sideX, 4.1, zOff));
+        const inward = sideX > 0 ? -1 : 1;
+        railBucket.push(bakeGeoTransform(armGeoTpl, sideX + inward * 1.25, 8.15, zOff));
+        fixtureBucket.push(bakeGeoTransform(fixtureGeoTpl, sideX + inward * 2.2, 8.06, zOff));
+      });
+    }
+    const mergedRailsAndPolesGeo = mergeBucketGeos(railBucket);
+    const mergedFixturesGeo = mergeBucketGeos(fixtureBucket);
+
+    // Dispose single-use primitive templates
+    barrierGeoTpl.dispose();
+    railGeoTpl.dispose();
+    pierGeoTpl.dispose();
+    poleGeoTpl.dispose();
+    armGeoTpl.dispose();
+    fixtureGeoTpl.dispose();
+    pillarGeoTpl.dispose();
+    crossBeamGeoTpl.dispose();
+    pylonGeoTpl.dispose();
+    topBridgeGeoTpl.dispose();
+    stripGeoTpl.dispose();
+
+    const gantrySignMaterials = [
+      this.railMat,
+      this.railMat,
+      this.railMat,
+      this.railMat,
+      gantrySignMat,
+      this.railMat,
+    ];
 
     for (let i = 0; i < SEGMENT_COUNT; i += 1) {
       const seg = new THREE.Group();
@@ -590,85 +742,26 @@ export class CityEnvironment {
       deckSlab.position.y = -0.82;
       seg.add(deckSlab);
 
-      [-11.1, 11.1].forEach((bx) => {
-        const barrier = new THREE.Mesh(barrierGeo, this.barrierMat);
-        barrier.position.set(bx, 0.52, 0);
-        barrier.receiveShadow = true;
-        seg.add(barrier);
+      const barriersAndPiers = new THREE.Mesh(mergedBarriersGeo, this.barrierMat);
+      barriersAndPiers.receiveShadow = true;
+      seg.add(barriersAndPiers);
 
-        const rail = new THREE.Mesh(railGeo, this.railMat);
-        rail.position.set(bx > 0 ? bx - 0.34 : bx + 0.34, 0.86, 0);
-        seg.add(rail);
-      });
+      const railsAndPoles = new THREE.Mesh(mergedRailsAndPolesGeo, this.railMat);
+      seg.add(railsAndPoles);
 
-      for (const pz of [-SEGMENT_LENGTH * 0.25, SEGMENT_LENGTH * 0.25]) {
-        const pier = new THREE.Mesh(
-          new THREE.BoxGeometry(14, 6.2, 1.6),
-          this.barrierMat,
-        );
-        pier.position.set(0, -4.4, pz);
-        seg.add(pier);
-      }
-
-      for (let zOff = -SEGMENT_LENGTH / 2 + 15; zOff < SEGMENT_LENGTH / 2; zOff += 30) {
-        [-11.3, 11.3].forEach((sideX) => {
-          const pole = new THREE.Mesh(poleGeo, this.railMat);
-          pole.position.set(sideX, 4.1, zOff);
-          seg.add(pole);
-
-          const inward = sideX > 0 ? -1 : 1;
-          const arm = new THREE.Mesh(armGeo, this.railMat);
-          arm.position.set(sideX + inward * 1.25, 8.15, zOff);
-          seg.add(arm);
-
-          const fixture = new THREE.Mesh(fixtureGeo, lampGlowMat);
-          fixture.position.set(sideX + inward * 2.2, 8.06, zOff);
-          seg.add(fixture);
-        });
-      }
+      const fixtures = new THREE.Mesh(mergedFixturesGeo, lampGlowMat);
+      seg.add(fixtures);
 
       // Standard expressway gantry on alternating segments
       if (i % 2 === 0) {
         const gantry = new THREE.Group();
-        const leftPillar = new THREE.Mesh(
-          new THREE.BoxGeometry(0.55, 8.8, 0.7),
-          this.railMat,
-        );
-        leftPillar.position.set(-11.7, 4.4, 0);
-        gantry.add(leftPillar);
+        gantry.add(new THREE.Mesh(gantryFrameGeo, this.railMat));
 
-        const rightPillar = new THREE.Mesh(
-          new THREE.BoxGeometry(0.55, 8.8, 0.7),
-          this.railMat,
-        );
-        rightPillar.position.set(11.7, 4.4, 0);
-        gantry.add(rightPillar);
-
-        const crossBeam = new THREE.Mesh(
-          new THREE.BoxGeometry(24.0, 0.9, 0.85),
-          this.railMat,
-        );
-        crossBeam.position.set(0, 8.55, 0);
-        gantry.add(crossBeam);
-
-        const signPanel = new THREE.Mesh(
-          new THREE.BoxGeometry(10.5, 1.65, 0.14),
-          [
-            this.railMat,
-            this.railMat,
-            this.railMat,
-            this.railMat,
-            gantrySignMat,
-            this.railMat,
-          ],
-        );
+        const signPanel = new THREE.Mesh(signPanelGeo, gantrySignMaterials);
         signPanel.position.set(0, 8.64, 0.52);
         gantry.add(signPanel);
 
-        const trimStrip = new THREE.Mesh(
-          new THREE.BoxGeometry(10.5, 0.08, 0.16),
-          this.redMarkerMat,
-        );
+        const trimStrip = new THREE.Mesh(trimStripGeo, this.redMarkerMat);
         trimStrip.position.set(0, 7.76, 0.52);
         gantry.add(trimStrip);
 
@@ -678,40 +771,10 @@ export class CityEnvironment {
         // Futuristic illuminated arch portal (visible in 'futuristic' & 'neon-night')
         const portal = new THREE.Group();
         portal.visible = false;
-        const archDarkMat = new THREE.MeshStandardMaterial({
-          color: 0x101522,
-          roughness: 0.25,
-          metalness: 0.85,
-        });
-        [-11.8, 11.8].forEach((px) => {
-          const pylon = new THREE.Mesh(
-            new THREE.BoxGeometry(0.9, 10.5, 1.4),
-            archDarkMat,
-          );
-          pylon.position.set(px, 5.2, 0);
-          pylon.rotation.z = px > 0 ? 0.12 : -0.12;
-          portal.add(pylon);
+        portal.add(new THREE.Mesh(portalDarkGeo, archDarkMat));
+        portal.add(new THREE.Mesh(portalCyanGeo, this.neonAccentMat));
 
-          const strip = new THREE.Mesh(
-            new THREE.BoxGeometry(0.18, 9.6, 0.25),
-            this.neonAccentMat,
-          );
-          strip.position.set(px + (px > 0 ? -0.42 : 0.42), 5.0, 0.65);
-          strip.rotation.z = px > 0 ? 0.12 : -0.12;
-          portal.add(strip);
-        });
-
-        const topBridge = new THREE.Mesh(
-          new THREE.BoxGeometry(23.2, 1.1, 1.5),
-          archDarkMat,
-        );
-        topBridge.position.set(0, 10.2, 0);
-        portal.add(topBridge);
-
-        const topGlow = new THREE.Mesh(
-          new THREE.BoxGeometry(21.6, 0.2, 0.28),
-          this.redMarkerMat,
-        );
+        const topGlow = new THREE.Mesh(portalTopGlowGeo, this.redMarkerMat);
         topGlow.position.set(0, 9.55, 0.72);
         portal.add(topGlow);
 
@@ -763,61 +826,101 @@ export class CityEnvironment {
       { w: 17, h: 58, d: 18, x: 32, z: -78 },
     ];
 
+    const unitBox = new THREE.BoxGeometry(1, 1, 1);
+    const spireTpl = new THREE.CylinderGeometry(0.18, 0.4, 11, 6);
+    const beaconTpl = new THREE.SphereGeometry(0.55, 8, 8);
+
     for (let s = 0; s < SEGMENT_COUNT; s += 1) {
       const cluster = new THREE.Group();
       cluster.position.z = -s * SEGMENT_LENGTH;
 
+      const roofGeos: THREE.BufferGeometry[] = [];
+      const facadeAGeos: THREE.BufferGeometry[] = [];
+      const facadeBGeos: THREE.BufferGeometry[] = [];
+      const beaconGeos: THREE.BufferGeometry[] = [];
+
       layouts.forEach((b, idx) => {
         const seedScale = 0.84 + ((s * 7 + idx * 3) % 5) * 0.09;
         const height = b.h * seedScale;
-        const towerGroup = new THREE.Group();
-        towerGroup.position.set(b.x, -6.5, b.z);
+        const baseY = -6.5;
 
         const podiumH = Math.min(14, height * 0.22);
-        const podium = new THREE.Mesh(
-          new THREE.BoxGeometry(b.w * 1.12, podiumH, b.d * 1.12),
-          roofTrimMat,
+        roofGeos.push(
+          bakeGeoTransform(
+            unitBox,
+            b.x,
+            baseY + podiumH / 2,
+            b.z,
+            0,
+            0,
+            0,
+            b.w * 1.12,
+            podiumH,
+            b.d * 1.12,
+          ),
         );
-        podium.position.y = podiumH / 2;
-        towerGroup.add(podium);
 
         const shaftH = height - podiumH;
-        const shaft = new THREE.Mesh(
-          new THREE.BoxGeometry(b.w, shaftH, b.d),
-          (idx + s) % 2 === 0 ? facadeMatA : facadeMatB,
+        const shaftGeo = bakeGeoTransform(
+          unitBox,
+          b.x,
+          baseY + podiumH + shaftH / 2,
+          b.z,
+          0,
+          0,
+          0,
+          b.w,
+          shaftH,
+          b.d,
         );
-        shaft.position.y = podiumH + shaftH / 2;
-        towerGroup.add(shaft);
+        if ((idx + s) % 2 === 0) facadeAGeos.push(shaftGeo);
+        else facadeBGeos.push(shaftGeo);
 
-        const crown = new THREE.Mesh(
-          new THREE.BoxGeometry(b.w * 0.72, 4.5, b.d * 0.72),
-          roofTrimMat,
+        roofGeos.push(
+          bakeGeoTransform(
+            unitBox,
+            b.x,
+            baseY + height + 2.25,
+            b.z,
+            0,
+            0,
+            0,
+            b.w * 0.72,
+            4.5,
+            b.d * 0.72,
+          ),
         );
-        crown.position.y = height + 2.25;
-        towerGroup.add(crown);
 
         if (height > 76) {
-          const spire = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.18, 0.4, 11, 6),
-            roofTrimMat,
+          roofGeos.push(
+            bakeGeoTransform(spireTpl, b.x, baseY + height + 9.5, b.z),
           );
-          spire.position.y = height + 9.5;
-          towerGroup.add(spire);
-
-          const beacon = new THREE.Mesh(
-            new THREE.SphereGeometry(0.55, 8, 8),
-            beaconMat,
+          beaconGeos.push(
+            bakeGeoTransform(beaconTpl, b.x, baseY + height + 15.2, b.z),
           );
-          beacon.position.y = height + 15.2;
-          towerGroup.add(beacon);
         }
-
-        cluster.add(towerGroup);
       });
+
+      cluster.add(new THREE.Mesh(mergeBucketGeos(roofGeos), roofTrimMat));
+      if (facadeAGeos.length > 0) {
+        cluster.add(new THREE.Mesh(mergeBucketGeos(facadeAGeos), facadeMatA));
+      }
+      if (facadeBGeos.length > 0) {
+        cluster.add(new THREE.Mesh(mergeBucketGeos(facadeBGeos), facadeMatB));
+      }
+      if (beaconGeos.length > 0) {
+        const beacons = new THREE.Mesh(mergeBucketGeos(beaconGeos), beaconMat);
+        cluster.add(beacons);
+        this.secondaryDetailMeshes.push(beacons);
+      }
 
       this.urbanClusters.push(cluster);
       this.highwayGroup.add(cluster);
     }
+
+    unitBox.dispose();
+    spireTpl.dispose();
+    beaconTpl.dispose();
   }
 
   private buildNeonCityClusters(): void {
@@ -856,53 +959,98 @@ export class CityEnvironment {
       { w: 17, h: 68, d: 18, x: 30, z: -80 },
     ];
 
+    const unitBox = new THREE.BoxGeometry(1, 1, 1);
+
     for (let s = 0; s < SEGMENT_COUNT; s += 1) {
       const cluster = new THREE.Group();
       cluster.position.z = -s * SEGMENT_LENGTH;
       cluster.visible = false;
 
+      const bodyGeos: THREE.BufferGeometry[] = [];
+      const cyanGeos: THREE.BufferGeometry[] = [];
+      const magentaGeos: THREE.BufferGeometry[] = [];
+      const capGeos: THREE.BufferGeometry[] = [];
+
       layouts.forEach((b, idx) => {
         const height = b.h * (0.85 + ((s * 5 + idx * 3) % 4) * 0.08);
-        const tower = new THREE.Group();
-        tower.position.set(b.x, -6.5, b.z);
+        const baseY = -6.5;
 
-        const body = new THREE.Mesh(
-          new THREE.BoxGeometry(b.w, height, b.d),
-          this.neonWindowMat,
+        bodyGeos.push(
+          bakeGeoTransform(
+            unitBox,
+            b.x,
+            baseY + height / 2,
+            b.z,
+            0,
+            0,
+            0,
+            b.w,
+            height,
+            b.d,
+          ),
         );
-        body.position.y = height / 2;
-        tower.add(body);
 
-        // Luminous vertical neon corner fins + billboard crown band
-        const neonMat = (idx + s) % 2 === 0 ? cyanNeon : magentaNeon;
+        const targetNeon = (idx + s) % 2 === 0 ? cyanGeos : magentaGeos;
         const innerX = b.x < 0 ? b.w * 0.5 + 0.15 : -b.w * 0.5 - 0.15;
-        const fin = new THREE.Mesh(
-          new THREE.BoxGeometry(0.35, height * 0.84, 0.55),
-          neonMat,
+        targetNeon.push(
+          bakeGeoTransform(
+            unitBox,
+            b.x + innerX,
+            baseY + height * 0.52,
+            b.z + b.d * 0.35,
+            0,
+            0,
+            0,
+            0.35,
+            height * 0.84,
+            0.55,
+          ),
         );
-        fin.position.set(innerX, height * 0.52, b.d * 0.35);
-        tower.add(fin);
-
-        const crownBand = new THREE.Mesh(
-          new THREE.BoxGeometry(b.w + 0.6, 1.4, b.d + 0.6),
-          neonMat,
+        targetNeon.push(
+          bakeGeoTransform(
+            unitBox,
+            b.x,
+            baseY + height - 2.5,
+            b.z,
+            0,
+            0,
+            0,
+            b.w + 0.6,
+            1.4,
+            b.d + 0.6,
+          ),
         );
-        crownBand.position.y = height - 2.5;
-        tower.add(crownBand);
 
-        const cap = new THREE.Mesh(
-          new THREE.BoxGeometry(b.w * 0.68, 5, b.d * 0.68),
-          darkObsidian,
+        capGeos.push(
+          bakeGeoTransform(
+            unitBox,
+            b.x,
+            baseY + height + 2.5,
+            b.z,
+            0,
+            0,
+            0,
+            b.w * 0.68,
+            5,
+            b.d * 0.68,
+          ),
         );
-        cap.position.y = height + 2.5;
-        tower.add(cap);
-
-        cluster.add(tower);
       });
+
+      cluster.add(new THREE.Mesh(mergeBucketGeos(bodyGeos), this.neonWindowMat));
+      if (cyanGeos.length > 0) {
+        cluster.add(new THREE.Mesh(mergeBucketGeos(cyanGeos), cyanNeon));
+      }
+      if (magentaGeos.length > 0) {
+        cluster.add(new THREE.Mesh(mergeBucketGeos(magentaGeos), magentaNeon));
+      }
+      cluster.add(new THREE.Mesh(mergeBucketGeos(capGeos), darkObsidian));
 
       this.neonClusters.push(cluster);
       this.highwayGroup.add(cluster);
     }
+
+    unitBox.dispose();
   }
 
   private buildMountainClusters(): void {
@@ -941,7 +1089,12 @@ export class CityEnvironment {
       cluster.position.z = -s * SEGMENT_LENGTH;
       cluster.visible = false;
 
-      // Towering snow-capped alpine peaks flanking both sides
+      const rockGeos: THREE.BufferGeometry[] = [];
+      const darkRockGeos: THREE.BufferGeometry[] = [];
+      const snowGeos: THREE.BufferGeometry[] = [];
+      const trunkGeos: THREE.BufferGeometry[] = [];
+      const pineGeos: THREE.BufferGeometry[] = [];
+
       const peaks = [
         { x: -64, z: -22, scale: 1.15 + (s % 3) * 0.14 },
         { x: -95, z: -64, scale: 1.42 },
@@ -949,46 +1102,88 @@ export class CityEnvironment {
         { x: 96, z: -74, scale: 1.48 },
       ];
       peaks.forEach((pk, idx) => {
-        const g = new THREE.Group();
-        g.position.set(pk.x, -2.5, pk.z);
-        g.scale.set(pk.scale, pk.scale, pk.scale);
-        g.rotation.y = (s + idx) * 0.9;
+        const ry = (s + idx) * 0.9;
+        const mtnGeo = bakeGeoTransform(
+          peakGeo,
+          pk.x,
+          -2.5 + 39 * pk.scale,
+          pk.z,
+          0,
+          ry,
+          0,
+          pk.scale,
+          pk.scale,
+          pk.scale,
+        );
+        if (idx % 2 === 0) rockGeos.push(mtnGeo);
+        else darkRockGeos.push(mtnGeo);
 
-        const mtn = new THREE.Mesh(peakGeo, idx % 2 === 0 ? rockMat : darkRockMat);
-        mtn.position.y = 39;
-        g.add(mtn);
-
-        const cap = new THREE.Mesh(snowGeo, snowMat);
-        cap.position.y = 64.2;
-        g.add(cap);
-        cluster.add(g);
+        snowGeos.push(
+          bakeGeoTransform(
+            snowGeo,
+            pk.x,
+            -2.5 + 64.2 * pk.scale,
+            pk.z,
+            0,
+            ry,
+            0,
+            pk.scale,
+            pk.scale,
+            pk.scale,
+          ),
+        );
       });
 
-      // Roadside alpine evergreen pines
       for (let t = 0; t < 12; t += 1) {
         const side = t % 2 === 0 ? -1 : 1;
         const dist = 16.5 + ((t * 7 + s * 5) % 18);
         const tz = -t * 7.4 - 3;
         const treeScale = 0.78 + ((t + s) % 4) * 0.18;
 
-        const tree = new THREE.Group();
-        tree.position.set(side * dist, -1.6, tz);
-        tree.scale.setScalar(treeScale);
-
-        const trunk = new THREE.Mesh(trunkGeo, trunkMat);
-        trunk.position.y = 1.6;
-        tree.add(trunk);
-
-        const foliage = new THREE.Mesh(pineGeo, pineMat);
-        foliage.position.y = 8.4;
-        tree.add(foliage);
-
-        cluster.add(tree);
+        trunkGeos.push(
+          bakeGeoTransform(
+            trunkGeo,
+            side * dist,
+            -1.6 + 1.6 * treeScale,
+            tz,
+            0,
+            0,
+            0,
+            treeScale,
+            treeScale,
+            treeScale,
+          ),
+        );
+        pineGeos.push(
+          bakeGeoTransform(
+            pineGeo,
+            side * dist,
+            -1.6 + 8.4 * treeScale,
+            tz,
+            0,
+            0,
+            0,
+            treeScale,
+            treeScale,
+            treeScale,
+          ),
+        );
       }
+
+      cluster.add(new THREE.Mesh(mergeBucketGeos(rockGeos), rockMat));
+      cluster.add(new THREE.Mesh(mergeBucketGeos(darkRockGeos), darkRockMat));
+      cluster.add(new THREE.Mesh(mergeBucketGeos(snowGeos), snowMat));
+      cluster.add(new THREE.Mesh(mergeBucketGeos(trunkGeos), trunkMat));
+      cluster.add(new THREE.Mesh(mergeBucketGeos(pineGeos), pineMat));
 
       this.mountainClusters.push(cluster);
       this.highwayGroup.add(cluster);
     }
+
+    peakGeo.dispose();
+    snowGeo.dispose();
+    pineGeo.dispose();
+    trunkGeo.dispose();
   }
 
   private buildDesertClusters(): void {
@@ -1021,7 +1216,11 @@ export class CityEnvironment {
       cluster.position.z = -s * SEGMENT_LENGTH;
       cluster.visible = false;
 
-      // Stratified red-rock sandstone mesas
+      const mesaAGeos: THREE.BufferGeometry[] = [];
+      const mesaBGeos: THREE.BufferGeometry[] = [];
+      const capGeos: THREE.BufferGeometry[] = [];
+      const cactusGeos: THREE.BufferGeometry[] = [];
+
       const mesas = [
         { x: -62, z: -20, sc: 1.05 + (s % 3) * 0.15 },
         { x: -94, z: -66, sc: 1.45 },
@@ -1029,42 +1228,67 @@ export class CityEnvironment {
         { x: 92, z: -76, sc: 1.38 },
       ];
       mesas.forEach((ms, idx) => {
-        const g = new THREE.Group();
-        g.position.set(ms.x, -1.8, ms.z);
-        g.scale.set(ms.sc, ms.sc * 0.95, ms.sc);
-        g.rotation.y = (s + idx) * 0.7;
+        const sy = ms.sc * 0.95;
+        const ry = (s + idx) * 0.7;
+        const base = bakeGeoTransform(
+          mesaBaseGeo,
+          ms.x,
+          -1.8 + 17 * sy,
+          ms.z,
+          0,
+          ry,
+          0,
+          ms.sc,
+          sy,
+          ms.sc,
+        );
+        if (idx % 2 === 0) mesaAGeos.push(base);
+        else mesaBGeos.push(base);
 
-        const base = new THREE.Mesh(mesaBaseGeo, idx % 2 === 0 ? mesaMatA : mesaMatB);
-        base.position.y = 17;
-        g.add(base);
-
-        const cap = new THREE.Mesh(mesaTopGeo, capMat);
-        cap.position.y = 40.5;
-        g.add(cap);
-        cluster.add(g);
+        capGeos.push(
+          bakeGeoTransform(
+            mesaTopGeo,
+            ms.x,
+            -1.8 + 40.5 * sy,
+            ms.z,
+            0,
+            ry,
+            0,
+            ms.sc,
+            sy,
+            ms.sc,
+          ),
+        );
       });
 
-      // Desert boulders & saguaro silhouettes along shoulders
       for (let b = 0; b < 8; b += 1) {
         const side = b % 2 === 0 ? -1 : 1;
         const bx = side * (16 + ((b * 9 + s * 3) % 20));
         const bz = -b * 11 - 4;
         if (b % 3 === 0) {
-          const cactus = new THREE.Mesh(cactusGeo, cactusMat);
-          cactus.position.set(bx, 0.8, bz);
-          cluster.add(cactus);
+          cactusGeos.push(bakeGeoTransform(cactusGeo, bx, 0.8, bz));
         } else {
-          const rock = new THREE.Mesh(boulderGeo, mesaMatB);
-          rock.position.set(bx, -0.4, bz);
-          rock.scale.set(1.2, 0.65, 1.0);
-          rock.rotation.set(0.2, b * 0.8, 0.1);
-          cluster.add(rock);
+          mesaBGeos.push(
+            bakeGeoTransform(boulderGeo, bx, -0.4, bz, 0.2, b * 0.8, 0.1, 1.2, 0.65, 1.0),
+          );
         }
+      }
+
+      cluster.add(new THREE.Mesh(mergeBucketGeos(mesaAGeos), mesaMatA));
+      cluster.add(new THREE.Mesh(mergeBucketGeos(mesaBGeos), mesaMatB));
+      cluster.add(new THREE.Mesh(mergeBucketGeos(capGeos), capMat));
+      if (cactusGeos.length > 0) {
+        cluster.add(new THREE.Mesh(mergeBucketGeos(cactusGeos), cactusMat));
       }
 
       this.desertClusters.push(cluster);
       this.highwayGroup.add(cluster);
     }
+
+    mesaBaseGeo.dispose();
+    mesaTopGeo.dispose();
+    boulderGeo.dispose();
+    cactusGeo.dispose();
   }
 
   private buildCoastalClusters(): void {
@@ -1091,66 +1315,64 @@ export class CityEnvironment {
     });
 
     const cliffGeo = new THREE.CylinderGeometry(18, 28, 36, 7);
+    const grassTpl = new THREE.CylinderGeometry(17.5, 18.5, 3, 7);
     const trunkGeo = new THREE.CylinderGeometry(0.22, 0.36, 9.2, 6);
     const canopyGeo = new THREE.ConeGeometry(3.2, 2.4, 7);
+    const towerTpl = new THREE.CylinderGeometry(1.1, 1.8, 16, 10);
 
     for (let s = 0; s < SEGMENT_COUNT; s += 1) {
       const cluster = new THREE.Group();
       cluster.position.z = -s * SEGMENT_LENGTH;
       cluster.visible = false;
 
-      // Left side: scenic coastal cliffs & palms; Right side: open turquoise ocean horizon with distant islands
-      const leftCliff = new THREE.Group();
-      leftCliff.position.set(-46, -6.5, -35);
-      const cMesh = new THREE.Mesh(cliffGeo, cliffMat);
-      cMesh.position.y = 18;
-      cMesh.scale.set(1.25, 1.0 + (s % 3) * 0.25, 1.7);
-      leftCliff.add(cMesh);
+      const cliffGeos: THREE.BufferGeometry[] = [];
+      const palmTrunkGeos: THREE.BufferGeometry[] = [];
+      const palmLeafGeos: THREE.BufferGeometry[] = [];
 
-      const grass = new THREE.Mesh(
-        new THREE.CylinderGeometry(17.5, 18.5, 3, 7),
-        grassTopMat,
+      const sy = 1.0 + (s % 3) * 0.25;
+      cliffGeos.push(
+        bakeGeoTransform(cliffGeo, -46, -6.5 + 18 * sy, -35, 0, 0, 0, 1.25, sy, 1.7),
       );
-      grass.position.y = 36 * (1.0 + (s % 3) * 0.25) + 0.5;
-      grass.scale.set(1.25, 1, 1.7);
-      leftCliff.add(grass);
-      cluster.add(leftCliff);
-
-      // Palms on left promenade
-      for (let p = 0; p < 5; p += 1) {
-        const palm = new THREE.Group();
-        palm.position.set(-16.2 - (p % 2) * 3.5, -2.5, -p * 18 - 6);
-        const trunk = new THREE.Mesh(trunkGeo, palmTrunkMat);
-        trunk.position.y = 4.6;
-        trunk.rotation.z = -0.14;
-        palm.add(trunk);
-
-        const canopy = new THREE.Mesh(canopyGeo, palmLeafMat);
-        canopy.position.set(0.7, 9.4, 0);
-        palm.add(canopy);
-        cluster.add(palm);
+      if (s % 2 === 0) {
+        cliffGeos.push(
+          bakeGeoTransform(cliffGeo, 95, 2, -45, 0, 0, 0, 1.3, 0.55, 1.4),
+        );
       }
 
-      // Distant sea stacks / coastal islands on the ocean right side
-      if (s % 2 === 0) {
-        const island = new THREE.Mesh(cliffGeo, cliffMat);
-        island.position.set(95, 2, -45);
-        island.scale.set(1.3, 0.55, 1.4);
-        cluster.add(island);
+      const grassMesh = new THREE.Mesh(grassTpl, grassTopMat);
+      grassMesh.position.set(-46, -6.5 + 36 * sy + 0.5, -35);
+      grassMesh.scale.set(1.25, 1, 1.7);
+      cluster.add(grassMesh);
 
-        if (s % 4 === 0) {
-          const tower = new THREE.Mesh(
-            new THREE.CylinderGeometry(1.1, 1.8, 16, 10),
-            lighthouseMat,
-          );
-          tower.position.set(82, 14, -42);
-          cluster.add(tower);
-        }
+      for (let p = 0; p < 5; p += 1) {
+        const px = -16.2 - (p % 2) * 3.5;
+        const pz = -p * 18 - 6;
+        palmTrunkGeos.push(
+          bakeGeoTransform(trunkGeo, px, -2.5 + 4.6, pz, 0, 0, -0.14),
+        );
+        palmLeafGeos.push(
+          bakeGeoTransform(canopyGeo, px + 0.7, -2.5 + 9.4, pz),
+        );
+      }
+
+      cluster.add(new THREE.Mesh(mergeBucketGeos(cliffGeos), cliffMat));
+      cluster.add(new THREE.Mesh(mergeBucketGeos(palmTrunkGeos), palmTrunkMat));
+      cluster.add(new THREE.Mesh(mergeBucketGeos(palmLeafGeos), palmLeafMat));
+
+      if (s % 4 === 0) {
+        const tower = new THREE.Mesh(towerTpl, lighthouseMat);
+        tower.position.set(82, 14, -42);
+        cluster.add(tower);
+        this.secondaryDetailMeshes.push(tower);
       }
 
       this.coastalClusters.push(cluster);
       this.highwayGroup.add(cluster);
     }
+
+    cliffGeo.dispose();
+    trunkGeo.dispose();
+    canopyGeo.dispose();
   }
 
   private buildFuturisticClusters(): void {
@@ -1172,58 +1394,90 @@ export class CityEnvironment {
       roughness: 0.12,
     });
 
+    const unitBox = new THREE.BoxGeometry(1, 1, 1);
+
     for (let s = 0; s < SEGMENT_COUNT; s += 1) {
       const cluster = new THREE.Group();
       cluster.position.z = -s * SEGMENT_LENGTH;
       cluster.visible = false;
 
-      // Angled futuristic monolith megastructures + floating energy pylons
+      const monoGeos: THREE.BufferGeometry[] = [];
+      const cyanGeos: THREE.BufferGeometry[] = [];
+      const crimsonGeos: THREE.BufferGeometry[] = [];
+
       [-1, 1].forEach((side, idx) => {
         const h1 = 84 + ((s * 11 + idx * 17) % 45);
-        const monolith = new THREE.Group();
-        monolith.position.set(side * 38, -6.5, -24 - idx * 22);
+        const mx = side * 38;
+        const mz = -24 - idx * 22;
+        const baseY = -6.5;
+        const rz = side * -0.06;
 
-        const body = new THREE.Mesh(
-          new THREE.BoxGeometry(16, h1, 24),
-          monoMat,
+        monoGeos.push(
+          bakeGeoTransform(unitBox, mx, baseY + h1 * 0.5, mz, 0, 0, rz, 16, h1, 24),
         );
-        body.position.y = h1 * 0.5;
-        body.rotation.z = side * -0.06;
-        monolith.add(body);
 
-        const conduit = new THREE.Mesh(
-          new THREE.BoxGeometry(0.45, h1 * 0.9, 1.2),
-          (s + idx) % 2 === 0 ? cyanGlow : crimsonGlow,
+        const conduitTarget = (s + idx) % 2 === 0 ? cyanGeos : crimsonGeos;
+        conduitTarget.push(
+          bakeGeoTransform(
+            unitBox,
+            mx + side * -8.1,
+            baseY + h1 * 0.48,
+            mz,
+            0,
+            0,
+            rz,
+            0.45,
+            h1 * 0.9,
+            1.2,
+          ),
         );
-        conduit.position.set(side * -8.1, h1 * 0.48, 0);
-        conduit.rotation.z = side * -0.06;
-        monolith.add(conduit);
 
-        // Horizontal glowing data bands
         for (let bandY = 18; bandY < h1 - 10; bandY += 22) {
-          const band = new THREE.Mesh(
-            new THREE.BoxGeometry(16.4, 0.55, 24.4),
-            cyanGlow,
+          cyanGeos.push(
+            bakeGeoTransform(
+              unitBox,
+              mx,
+              baseY + bandY,
+              mz,
+              0,
+              0,
+              0,
+              16.4,
+              0.55,
+              24.4,
+            ),
           );
-          band.position.y = bandY;
-          monolith.add(band);
         }
 
-        cluster.add(monolith);
-
-        // Sleek roadside energy fins
-        const fin = new THREE.Mesh(
-          new THREE.BoxGeometry(0.35, 5.2, 2.2),
-          crimsonGlow,
+        crimsonGeos.push(
+          bakeGeoTransform(
+            unitBox,
+            side * 15.2,
+            2.6,
+            -55,
+            0.25,
+            0,
+            0,
+            0.35,
+            5.2,
+            2.2,
+          ),
         );
-        fin.position.set(side * 15.2, 2.6, -55);
-        fin.rotation.x = 0.25;
-        cluster.add(fin);
       });
+
+      cluster.add(new THREE.Mesh(mergeBucketGeos(monoGeos), monoMat));
+      if (cyanGeos.length > 0) {
+        cluster.add(new THREE.Mesh(mergeBucketGeos(cyanGeos), cyanGlow));
+      }
+      if (crimsonGeos.length > 0) {
+        cluster.add(new THREE.Mesh(mergeBucketGeos(crimsonGeos), crimsonGlow));
+      }
 
       this.futuristicClusters.push(cluster);
       this.highwayGroup.add(cluster);
     }
+
+    unitBox.dispose();
   }
 
   private buildHorizonSuspensionBridge(): void {
@@ -1303,9 +1557,9 @@ export class CityEnvironment {
 
   private buildShowroomPavilion(): void {
     const floorMat = new THREE.MeshStandardMaterial({
-      color: 0x10131b,
-      roughness: 0.24,
-      metalness: 0.35,
+      color: 0x0a0d14,
+      roughness: 0.14,
+      metalness: 0.62,
     });
 
     const floor = new THREE.Mesh(new THREE.CircleGeometry(28, 64), floorMat);
@@ -1316,13 +1570,18 @@ export class CityEnvironment {
 
     const stageTopMat = new THREE.MeshStandardMaterial({
       map: this.turntableTexture,
-      roughness: 0.28,
-      metalness: 0.55,
+      roughness: 0.18,
+      metalness: 0.68,
     });
     const stageSideMat = new THREE.MeshStandardMaterial({
-      color: 0x1d2330,
-      roughness: 0.32,
-      metalness: 0.82,
+      color: 0x181e2b,
+      roughness: 0.26,
+      metalness: 0.88,
+    });
+    const chromeTrimMat = new THREE.MeshStandardMaterial({
+      color: 0xe2eaf5,
+      roughness: 0.12,
+      metalness: 0.96,
     });
 
     const turntableBase = new THREE.Mesh(
@@ -1333,46 +1592,90 @@ export class CityEnvironment {
     turntableBase.receiveShadow = true;
     this.turntableGroup.add(turntableBase);
 
+    const innerChromeRing = new THREE.Mesh(
+      new THREE.TorusGeometry(3.33, 0.014, 10, 96),
+      chromeTrimMat,
+    );
+    innerChromeRing.rotation.x = Math.PI / 2;
+    innerChromeRing.position.y = -0.002;
+    this.turntableGroup.add(innerChromeRing);
+
     const haloRing = new THREE.Mesh(
-      new THREE.TorusGeometry(3.48, 0.032, 12, 96),
+      new THREE.TorusGeometry(3.48, 0.028, 12, 96),
       this.showroomAccentRingMat,
     );
     haloRing.rotation.x = Math.PI / 2;
     haloRing.position.y = -0.02;
     this.turntableGroup.add(haloRing);
 
+    const outerFloorHalo = new THREE.Mesh(
+      new THREE.TorusGeometry(4.08, 0.015, 10, 96),
+      this.showroomSecondaryRingMat,
+    );
+    outerFloorHalo.rotation.x = Math.PI / 2;
+    outerFloorHalo.position.y = -0.132;
+    this.showroomGroup.add(outerFloorHalo);
+
     this.showroomGroup.add(this.turntableGroup);
 
     const wallMat = new THREE.MeshStandardMaterial({
-      color: 0x11151f,
-      roughness: 0.72,
-      metalness: 0.25,
+      color: 0x0b0e16,
+      roughness: 0.68,
+      metalness: 0.3,
     });
     const finMat = new THREE.MeshStandardMaterial({
-      color: 0x1b2230,
-      roughness: 0.38,
-      metalness: 0.72,
+      color: 0x161c29,
+      roughness: 0.32,
+      metalness: 0.78,
     });
     const ceilingStripMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       emissive: 0xeef6ff,
-      emissiveIntensity: 2.2,
+      emissiveIntensity: 2.1,
       roughness: 0.15,
     });
 
     const radius = 11.5;
     const finCount = 24;
+    const finTpl = new THREE.BoxGeometry(0.24, 6.8, 0.65);
+    const lightSlitTpl = new THREE.BoxGeometry(0.055, 5.2, 0.04);
+    const finGeos: THREE.BufferGeometry[] = [];
+    const lightSlitGeos: THREE.BufferGeometry[] = [];
     for (let i = 0; i < finCount; i += 1) {
       const angle = (i / finCount) * Math.PI * 2;
-      const fin = new THREE.Mesh(new THREE.BoxGeometry(0.24, 6.8, 0.65), finMat);
-      fin.position.set(
-        Math.cos(angle) * radius,
-        3.25,
-        Math.sin(angle) * radius,
+      const yaw = Math.atan2(-Math.cos(angle), -Math.sin(angle));
+      finGeos.push(
+        bakeGeoTransform(
+          finTpl,
+          Math.cos(angle) * radius,
+          3.25,
+          Math.sin(angle) * radius,
+          0,
+          yaw,
+          0,
+        ),
       );
-      fin.lookAt(0, 3.25, 0);
-      this.showroomGroup.add(fin);
+
+      if (i % 3 === 0) {
+        lightSlitGeos.push(
+          bakeGeoTransform(
+            lightSlitTpl,
+            Math.cos(angle) * (radius - 0.34),
+            2.85,
+            Math.sin(angle) * (radius - 0.34),
+            0,
+            yaw,
+            0,
+          ),
+        );
+      }
     }
+    this.showroomGroup.add(new THREE.Mesh(mergeBucketGeos(finGeos), finMat));
+    this.showroomGroup.add(
+      new THREE.Mesh(mergeBucketGeos(lightSlitGeos), this.showroomPillarStripMat),
+    );
+    finTpl.dispose();
+    lightSlitTpl.dispose();
 
     const outerWall = new THREE.Mesh(
       new THREE.CylinderGeometry(radius + 0.6, radius + 0.6, 7.2, 48, 1, true),
@@ -1390,14 +1693,22 @@ export class CityEnvironment {
     gantryFrame.position.y = 5.4;
     this.showroomGroup.add(gantryFrame);
 
-    [-1.7, 0, 1.7].forEach((xPos) => {
-      const lightBar = new THREE.Mesh(
-        new THREE.BoxGeometry(0.26, 0.06, 5.4),
-        ceilingStripMat,
-      );
-      lightBar.position.set(xPos, 5.34, 0);
-      this.showroomGroup.add(lightBar);
-    });
+    const gantryAccentRing = new THREE.Mesh(
+      new THREE.TorusGeometry(4.48, 0.018, 8, 64),
+      this.showroomSecondaryRingMat,
+    );
+    gantryAccentRing.rotation.x = Math.PI / 2;
+    gantryAccentRing.position.y = 5.34;
+    this.showroomGroup.add(gantryAccentRing);
+
+    const lightBarTpl = new THREE.BoxGeometry(0.26, 0.06, 5.4);
+    const mergedLightBars = mergeBucketGeos([
+      bakeGeoTransform(lightBarTpl, -1.7, 5.34, 0),
+      bakeGeoTransform(lightBarTpl, 0, 5.34, 0),
+      bakeGeoTransform(lightBarTpl, 1.7, 5.34, 0),
+    ]);
+    lightBarTpl.dispose();
+    this.showroomGroup.add(new THREE.Mesh(mergedLightBars, ceilingStripMat));
   }
 
   private setEnvironmentVisibility(envId: EnvironmentId): void {
@@ -1414,6 +1725,21 @@ export class CityEnvironment {
     this.desertClusters.forEach((c) => { c.visible = showDesert; });
     this.coastalClusters.forEach((c) => { c.visible = showCoastal; });
     this.futuristicClusters.forEach((c) => { c.visible = showFuturistic; });
+
+    this.activeClusters = showUrban
+      ? this.urbanClusters
+      : showNeon
+        ? this.neonClusters
+        : showMountain
+          ? this.mountainClusters
+          : showDesert
+            ? this.desertClusters
+            : showCoastal
+              ? this.coastalClusters
+              : this.futuristicClusters;
+    for (let i = 0; i < SEGMENT_COUNT; i += 1) {
+      this.activeClusters[i].position.z = this.roadSegments[i].position.z;
+    }
 
     const useLand = showMountain || showDesert;
     this.waterPlane.visible = !useLand;
@@ -1441,6 +1767,15 @@ export class CityEnvironment {
       this.barrierMat.color.setHex(0x2c3340);
     }
     this.roadMat.needsUpdate = true;
+  }
+
+  public setDetailLevel(level: ResolvedGraphicsTier): void {
+    if (this.detailLevel === level) return;
+    this.detailLevel = level;
+    const showSecondary = level !== 'low';
+    for (let i = 0; i < this.secondaryDetailMeshes.length; i += 1) {
+      this.secondaryDetailMeshes[i].visible = showSecondary;
+    }
   }
 
   public applyAtmosphere(
@@ -1574,9 +1909,14 @@ export class CityEnvironment {
     this.rainLines.geometry.setDrawRange(0, activeStreaks * 2);
   }
 
-  public setShowroomAccentColor(hex: string): void {
-    this.showroomAccentRingMat.color.set(hex);
-    this.showroomAccentRingMat.emissive.set(hex);
+  public setShowroomAccentColor(primaryHex: string, secondaryHex?: string): void {
+    const sec = secondaryHex ?? primaryHex;
+    this.showroomAccentRingMat.color.set(primaryHex);
+    this.showroomAccentRingMat.emissive.set(primaryHex);
+    this.showroomSecondaryRingMat.color.set(sec);
+    this.showroomSecondaryRingMat.emissive.set(sec);
+    this.showroomPillarStripMat.color.set(sec);
+    this.showroomPillarStripMat.emissive.set(sec);
   }
 
   public setStageMode(mode: 'highway' | 'showroom'): void {
@@ -1595,13 +1935,9 @@ export class CityEnvironment {
         seg.position.z -= TOTAL_SPAN;
       }
 
-      const nextZ = seg.position.z;
-      this.urbanClusters[i].position.z = nextZ;
-      this.neonClusters[i].position.z = nextZ;
-      this.mountainClusters[i].position.z = nextZ;
-      this.desertClusters[i].position.z = nextZ;
-      this.coastalClusters[i].position.z = nextZ;
-      this.futuristicClusters[i].position.z = nextZ;
+      if (this.activeClusters[i]) {
+        this.activeClusters[i].position.z = seg.position.z;
+      }
     }
   }
 
@@ -1651,15 +1987,27 @@ export class CityEnvironment {
     this.facadeTextureNeon.dispose();
     this.turntableTexture.dispose();
 
+    const disposedGeos = new Set<THREE.BufferGeometry>();
+    const disposedMats = new Set<THREE.Material>();
+
     const disposeGroup = (group: THREE.Group) => {
       group.traverse((obj) => {
         if ((obj as THREE.Mesh).isMesh || (obj as THREE.LineSegments).isLineSegments) {
           const mesh = obj as THREE.Mesh;
-          mesh.geometry?.dispose();
+          if (mesh.geometry && !disposedGeos.has(mesh.geometry)) {
+            disposedGeos.add(mesh.geometry);
+            mesh.geometry.dispose();
+          }
           if (Array.isArray(mesh.material)) {
-            mesh.material.forEach((m) => m.dispose());
-          } else {
-            mesh.material?.dispose();
+            mesh.material.forEach((m) => {
+              if (m && !disposedMats.has(m)) {
+                disposedMats.add(m);
+                m.dispose();
+              }
+            });
+          } else if (mesh.material && !disposedMats.has(mesh.material)) {
+            disposedMats.add(mesh.material);
+            mesh.material.dispose();
           }
         }
       });

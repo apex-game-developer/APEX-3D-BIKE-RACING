@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { BikeLivery } from '../types/game';
+import type { BikeLivery, RiderActionState } from '../types/game';
 import type { MotorcycleRigHandles } from './MotorcycleModels';
 
 export interface RiderPostureState {
@@ -43,6 +43,48 @@ const _lElbowPole = new THREE.Vector3();
 const _rElbowPole = new THREE.Vector3();
 const _lKneePole = new THREE.Vector3();
 const _rKneePole = new THREE.Vector3();
+
+// Reusable scratch transforms & vectors for root-space dismount/stand/mount solver
+const _invRootMat = new THREE.Matrix4();
+const _rootToBikeMat = new THREE.Matrix4();
+const _bikeToRootMat = new THREE.Matrix4();
+const _rootToBikeRotQuat = new THREE.Quaternion();
+const _pelvisPosRoot = new THREE.Vector3();
+const _pelvisQuatRoot = new THREE.Quaternion();
+const _seatedPelvisRoot = new THREE.Vector3();
+const _seatRoot = new THREE.Vector3();
+const _lGripRoot = new THREE.Vector3();
+const _rGripRoot = new THREE.Vector3();
+const _lPegRoot = new THREE.Vector3();
+const _rPegRoot = new THREE.Vector3();
+const _lHandTargetRoot = new THREE.Vector3();
+const _rHandTargetRoot = new THREE.Vector3();
+const _lFootTargetRoot = new THREE.Vector3();
+const _rFootTargetRoot = new THREE.Vector3();
+const _lElbowPoleRoot = new THREE.Vector3();
+const _rElbowPoleRoot = new THREE.Vector3();
+const _lKneePoleRoot = new THREE.Vector3();
+const _rKneePoleRoot = new THREE.Vector3();
+const _lHandBike = new THREE.Vector3();
+const _rHandBike = new THREE.Vector3();
+const _lFootBike = new THREE.Vector3();
+const _rFootBike = new THREE.Vector3();
+const _lElbowPoleBike = new THREE.Vector3();
+const _rElbowPoleBike = new THREE.Vector3();
+const _lKneePoleBike = new THREE.Vector3();
+const _rKneePoleBike = new THREE.Vector3();
+const _tmpQuatA = new THREE.Quaternion();
+const _tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+const _tmpDirVec = new THREE.Vector3();
+
+function smoothstep01(t: number): number {
+  const c = THREE.MathUtils.clamp(t, 0, 1);
+  return c * c * (3 - 2 * c);
+}
+
+function segmentProgress(t: number, start: number, end: number): number {
+  return smoothstep01((t - start) / Math.max(1e-4, end - start));
+}
 
 function createSculptedLimbSegment(
   radiusTop: number,
@@ -627,8 +669,7 @@ export class RiderModelManager {
       const excess = maxArmDist - safeArmLimit;
       torsoPitchX -= Math.min(0.42, excess * 2.45);
       applyUpperBodyPose(torsoPitchX);
-      this.bikeRig.root.updateMatrixWorld(true);
-      _invBikeMat.copy(this.bikeRig.bikeBody.matrixWorld).invert();
+      this.pelvisGroup.updateMatrixWorld(true);
       toBikeLocal(this.leftShoulderSocket, _lShoulder);
       toBikeLocal(this.rightShoulderSocket, _rShoulder);
     }
@@ -673,6 +714,583 @@ export class RiderModelManager {
 
     this.solveTwoBoneIK(this.leftLeg, lHip, lPeg, _lKneePole, 0.08, 0.14);
     this.solveTwoBoneIK(this.rightLeg, rHip, rPeg, _rKneePole, -0.08, 0.14);
+  }
+
+  private solveRootLimbIK(
+    limb: LimbVisuals,
+    socketInBike: THREE.Object3D,
+    targetRoot: THREE.Vector3,
+    poleRoot: THREE.Vector3,
+    endYawRootRad: number,
+    endPitchRootRad: number,
+    targetBikeScratch: THREE.Vector3,
+    poleBikeScratch: THREE.Vector3,
+    socketBikeScratch: THREE.Vector3,
+  ): void {
+    socketBikeScratch.setFromMatrixPosition(socketInBike.matrixWorld).applyMatrix4(_invBikeMat);
+    targetBikeScratch.copy(targetRoot).applyMatrix4(_rootToBikeMat);
+    poleBikeScratch.copy(poleRoot).applyMatrix4(_rootToBikeMat);
+
+    this.solveTwoBoneIK(limb, socketBikeScratch, targetBikeScratch, poleBikeScratch, 0, 0);
+
+    _tmpEuler.set(endPitchRootRad, endYawRootRad, 0, 'YXZ');
+    _tmpQuatA.setFromEuler(_tmpEuler);
+    limb.endEffector.quaternion.multiplyQuaternions(_rootToBikeRotQuat, _tmpQuatA);
+  }
+
+  /**
+   * Solves realistic articulated 3D poses across the full disembarking, standing,
+   * walking approach, remounting, and stand-retraction sequence in road-level coordinates
+   * (`bikeRig.root` space, where Y = 0 is the exact highway asphalt surface).
+   */
+  public updateActionSequence(
+    actionState: RiderActionState,
+    phaseProgress: number,
+    elapsedSec: number,
+    dt: number,
+  ): void {
+    if (
+      !this.bikeRig ||
+      !this.pelvisGroup ||
+      !this.torsoGroup ||
+      !this.helmetGroup ||
+      !this.leftShoulderSocket ||
+      !this.rightShoulderSocket ||
+      !this.leftHipSocket ||
+      !this.rightHipSocket ||
+      !this.leftArm ||
+      !this.rightArm ||
+      !this.leftLeg ||
+      !this.rightLeg
+    ) {
+      return;
+    }
+
+    if (
+      actionState === 'RIDING' ||
+      actionState === 'STOPPING' ||
+      actionState === 'SIDE_STAND_RETRACTING' ||
+      actionState === 'ENGINE_STARTING'
+    ) {
+      this.pelvisGroup.quaternion.set(0, 0, 0, 1);
+      this.updatePosture(dt, 0, 0, 0, 0, 0);
+      return;
+    }
+
+    // Update motorcycle hierarchy first so root <-> bikeBody matrices & grip/peg anchors are exact
+    this.bikeRig.root.updateMatrixWorld(true);
+    _invBikeMat.copy(this.bikeRig.bikeBody.matrixWorld).invert();
+    _invRootMat.copy(this.bikeRig.root.matrixWorld).invert();
+    _rootToBikeMat.multiplyMatrices(_invBikeMat, this.bikeRig.root.matrixWorld);
+    _bikeToRootMat.multiplyMatrices(_invRootMat, this.bikeRig.bikeBody.matrixWorld);
+    _rootToBikeRotQuat.setFromRotationMatrix(_rootToBikeMat);
+
+    const toRoot = (obj: THREE.Object3D, out: THREE.Vector3) =>
+      out.setFromMatrixPosition(obj.matrixWorld).applyMatrix4(_invRootMat);
+
+    const seatPosLocal = this.bikeRig.riderSeatMount.position;
+    toRoot(this.bikeRig.riderSeatMount, _seatRoot);
+    _seatedPelvisRoot
+      .set(0, seatPosLocal.y + 0.045, seatPosLocal.z + 0.005)
+      .applyMatrix4(_bikeToRootMat);
+    toRoot(this.bikeRig.leftGripAnchor, _lGripRoot);
+    toRoot(this.bikeRig.rightGripAnchor, _rGripRoot);
+    toRoot(this.bikeRig.leftFootpegAnchor, _lPegRoot);
+    toRoot(this.bikeRig.rightFootpegAnchor, _rPegRoot);
+
+    const design = this.bikeRig.spec.design;
+    const barDrop = THREE.MathUtils.clamp((0.99 - design.handlebarHeightM) / 0.14, 0, 1);
+    const barReach = THREE.MathUtils.clamp((-0.31 - design.handlebarZ) / 0.09, 0, 1);
+    const baseCrouch = -0.66 - barDrop * 0.15 - barReach * 0.07;
+
+    // Exact ground-locked standing geometry (boot sole sits at y = 0.032 -> dead flush on road)
+    const BOOT_SOLE_Y = 0.032;
+    const STAND_PELVIS_X = -0.68;
+    const STAND_PELVIS_Y = 0.802;
+    const STAND_PELVIS_Z = _seatRoot.z - 0.04;
+    const STAND_YAW = -0.36;
+    const TAIL_CLEAR_Y = Math.max(_seatRoot.y + 0.22, 1.02);
+    const TAIL_SWING_Z = _seatRoot.z + 0.30;
+
+    // Standing relaxed foot coordinates (shoulder-width stance beside left fairing)
+    const STAND_L_FOOT_X = -0.78;
+    const STAND_L_FOOT_Z = STAND_PELVIS_Z + 0.06;
+    const STAND_R_FOOT_X = -0.57;
+    const STAND_R_FOOT_Z = STAND_PELVIS_Z - 0.07;
+
+    // Left-foot ground stabilization coordinate beside motorcycle frame
+    const STAB_L_FOOT_X = -0.36;
+    const STAB_L_FOOT_Z = _seatRoot.z - 0.02;
+
+    const u = THREE.MathUtils.clamp(phaseProgress, 0, 1);
+
+    let pelvisYaw = 0;
+    let pelvisRoll = 0;
+    let pelvisPitch = 0;
+    let torsoPitch = baseCrouch;
+    let torsoYaw = 0;
+    let torsoRoll = 0;
+    let headPitch = -baseCrouch * 0.78;
+    let headYaw = 0;
+    let headRoll = 0;
+
+    let lHandYaw = 0;
+    let lHandPitch = -0.18;
+    let rHandYaw = 0;
+    let rHandPitch = -0.18;
+    let lFootYaw = 0.08;
+    let lFootPitch = 0.14;
+    let rFootYaw = -0.08;
+    let rFootPitch = 0.14;
+
+    if (actionState === 'PARKING') {
+      const p = smoothstep01(u);
+      // Shift hips gently left, lower left boot off peg to road while right foot & hands stay planted
+      _pelvisPosRoot.copy(_seatedPelvisRoot);
+      _pelvisPosRoot.x -= p * 0.065;
+      _pelvisPosRoot.y -= p * 0.015;
+
+      torsoPitch = THREE.MathUtils.lerp(baseCrouch, baseCrouch + 0.12, p);
+      headPitch = -torsoPitch * 0.78;
+
+      _lHandTargetRoot.copy(_lGripRoot);
+      _rHandTargetRoot.copy(_rGripRoot);
+      _rFootTargetRoot.copy(_rPegRoot);
+
+      // Left leg swings outward slightly around fairing before planting firmly on asphalt
+      const footLift = Math.sin(Math.PI * p) * 0.06;
+      _lFootTargetRoot.set(
+        THREE.MathUtils.lerp(_lPegRoot.x, STAB_L_FOOT_X, p) - Math.sin(Math.PI * p) * 0.08,
+        THREE.MathUtils.lerp(_lPegRoot.y, BOOT_SOLE_Y, p) + footLift,
+        THREE.MathUtils.lerp(_lPegRoot.z, STAB_L_FOOT_Z, p),
+      );
+      lFootPitch = THREE.MathUtils.lerp(0.14, 0.0, p);
+      lFootYaw = THREE.MathUtils.lerp(0.08, 0.14, p);
+    } else if (actionState === 'SIDE_STAND_DEPLOYING') {
+      // Phase A (0..0.46): Left heel kicks back & down to deploy custom side stand arm
+      // Phase B (0.46..1.0): Left boot re-plants firmly on road as bike leans onto stand
+      const kickOut = segmentProgress(u, 0.0, 0.42);
+      const kickReturn = segmentProgress(u, 0.42, 0.88);
+      const standContact = this.bikeRig.sideStand?.footplateGroup
+        ? toRoot(this.bikeRig.sideStand.footplateGroup, _tmpDirVec)
+        : _tmpDirVec.set(-0.34, 0.06, _seatRoot.z - 0.18);
+
+      _pelvisPosRoot.set(
+        _seatedPelvisRoot.x - 0.065 - u * 0.035,
+        _seatedPelvisRoot.y - 0.015 - u * 0.012,
+        _seatedPelvisRoot.z,
+      );
+      torsoPitch = THREE.MathUtils.lerp(baseCrouch + 0.12, baseCrouch + 0.2, u);
+      headPitch = -torsoPitch * 0.78;
+      headYaw = Math.sin(Math.PI * u) * 0.18;
+
+      _lHandTargetRoot.copy(_lGripRoot);
+      _rHandTargetRoot.copy(_rGripRoot);
+      _rFootTargetRoot.copy(_rPegRoot);
+
+      if (u < 0.42) {
+        _lFootTargetRoot.set(
+          THREE.MathUtils.lerp(STAB_L_FOOT_X, standContact.x - 0.05, kickOut),
+          THREE.MathUtils.lerp(BOOT_SOLE_Y, Math.max(0.085, standContact.y + 0.055), kickOut),
+          THREE.MathUtils.lerp(STAB_L_FOOT_Z, standContact.z + 0.09, kickOut),
+        );
+      } else {
+        _lFootTargetRoot.set(
+          THREE.MathUtils.lerp(standContact.x - 0.05, STAB_L_FOOT_X, kickReturn),
+          THREE.MathUtils.lerp(Math.max(0.085, standContact.y + 0.055), BOOT_SOLE_Y, kickReturn),
+          THREE.MathUtils.lerp(standContact.z + 0.09, STAB_L_FOOT_Z, kickReturn),
+        );
+      }
+      lFootPitch = 0.0;
+      lFootYaw = 0.14;
+    } else if (actionState === 'DISMOUNTING') {
+      // Sub-stage 1 (0..0.28): Release grips, shift weight onto planted left foot, lift torso upright
+      // Sub-stage 2 (0.28..0.72): Swing right leg cleanly HIGH over rear tail/pillion seat
+      // Sub-stage 3 (0.72..1.00): Right foot lands on road -> step cleanly beside parked bike
+      const s1 = segmentProgress(u, 0.0, 0.28);
+      const s2 = segmentProgress(u, 0.28, 0.72);
+      const s3 = segmentProgress(u, 0.72, 1.0);
+
+      // Pelvis trajectory: saddle-left -> beside saddle -> natural standing spot
+      const p1x = THREE.MathUtils.lerp(_seatedPelvisRoot.x - 0.10, -0.22, s1);
+      const p2x = THREE.MathUtils.lerp(p1x, -0.39, s2);
+      const px = THREE.MathUtils.lerp(p2x, STAND_PELVIS_X, s3);
+
+      const p1y = THREE.MathUtils.lerp(_seatedPelvisRoot.y - 0.025, _seatedPelvisRoot.y + 0.075, s1);
+      const p2y = THREE.MathUtils.lerp(p1y, 0.83, s2);
+      const py = THREE.MathUtils.lerp(p2y, STAND_PELVIS_Y, s3);
+
+      const p1z = THREE.MathUtils.lerp(_seatedPelvisRoot.z, _seatRoot.z + 0.03, s1);
+      const p2z = THREE.MathUtils.lerp(p1z, _seatRoot.z + 0.05, s2);
+      const pz = THREE.MathUtils.lerp(p2z, STAND_PELVIS_Z, s3);
+
+      _pelvisPosRoot.set(px, py, pz);
+
+      // Pelvis turns toward bike-left as leg swings over, then settles to 3/4 forward stance
+      const yaw1 = THREE.MathUtils.lerp(0, -0.28, s1);
+      const yaw2 = THREE.MathUtils.lerp(yaw1, -1.08, s2);
+      pelvisYaw = THREE.MathUtils.lerp(yaw2, STAND_YAW, s3);
+      pelvisRoll = Math.sin(Math.PI * s2) * 0.08;
+
+      torsoPitch = THREE.MathUtils.lerp(
+        baseCrouch + 0.2,
+        THREE.MathUtils.lerp(-0.18, -0.04, s2),
+        Math.max(s1, s2),
+      );
+      headPitch = -torsoPitch * 0.82;
+      headYaw = THREE.MathUtils.lerp(0.12 * s1, 0.14, s3);
+
+      // Left foot stays grounded until step-out s3, then steps cleanly to standing stance
+      _lFootTargetRoot.set(
+        THREE.MathUtils.lerp(STAB_L_FOOT_X, STAND_L_FOOT_X, s3),
+        BOOT_SOLE_Y + Math.sin(Math.PI * s3) * 0.052,
+        THREE.MathUtils.lerp(STAB_L_FOOT_Z, STAND_L_FOOT_Z, s3),
+      );
+      lFootYaw = THREE.MathUtils.lerp(0.14, STAND_YAW + 0.08, s3);
+      lFootPitch = 0;
+
+      // Right leg: peg -> high arc behind/over rear tail -> left road landing -> final right stance
+      if (u < 0.28) {
+        _rFootTargetRoot.set(
+          _rPegRoot.x + s1 * 0.04,
+          _rPegRoot.y + s1 * 0.05,
+          _rPegRoot.z + s1 * 0.04,
+        );
+        rFootYaw = -0.08;
+        rFootPitch = 0.14 * (1 - s1);
+      } else if (u < 0.72) {
+        // Multi-keyframe 3D arc completely above rear fairing & tail cowl
+        const arcLift = Math.sin(Math.PI * s2);
+        const sideCross = s2 < 0.5
+          ? THREE.MathUtils.lerp(_rPegRoot.x + 0.04, -0.02, segmentProgress(s2, 0, 0.5))
+          : THREE.MathUtils.lerp(-0.02, -0.37, segmentProgress(s2, 0.5, 1.0));
+        const arcZ = s2 < 0.5
+          ? THREE.MathUtils.lerp(_rPegRoot.z + 0.04, TAIL_SWING_Z, segmentProgress(s2, 0, 0.5))
+          : THREE.MathUtils.lerp(TAIL_SWING_Z, _seatRoot.z + 0.14, segmentProgress(s2, 0.5, 1.0));
+        const arcY = THREE.MathUtils.lerp(_rPegRoot.y + 0.05, BOOT_SOLE_Y + 0.025, s2) + arcLift * (TAIL_CLEAR_Y - 0.36);
+
+        _rFootTargetRoot.set(sideCross, arcY, arcZ);
+        rFootYaw = THREE.MathUtils.lerp(-0.08, -0.82, s2);
+        rFootPitch = arcLift * 0.24;
+      } else {
+        _rFootTargetRoot.set(
+          THREE.MathUtils.lerp(-0.37, STAND_R_FOOT_X, s3),
+          BOOT_SOLE_Y + Math.sin(Math.PI * s3) * 0.045,
+          THREE.MathUtils.lerp(_seatRoot.z + 0.14, STAND_R_FOOT_Z, s3),
+        );
+        rFootYaw = THREE.MathUtils.lerp(-0.82, STAND_YAW - 0.08, s3);
+        rFootPitch = 0;
+      }
+
+      // Hands smoothly release grips and drop into balanced natural standing arms
+      const relaxL = segmentProgress(u, 0.14, 0.92);
+      const relaxR = segmentProgress(u, 0.08, 0.88);
+      const standLHandX = STAND_PELVIS_X - 0.22;
+      const standLHandY = 0.76;
+      const standLHandZ = STAND_PELVIS_Z + 0.03;
+      const standRHandX = STAND_PELVIS_X + 0.16;
+      const standRHandY = 0.76;
+      const standRHandZ = STAND_PELVIS_Z - 0.11;
+
+      _lHandTargetRoot.set(
+        THREE.MathUtils.lerp(_lGripRoot.x, standLHandX, relaxL) - Math.sin(Math.PI * relaxL) * 0.08,
+        THREE.MathUtils.lerp(_lGripRoot.y, standLHandY, relaxL) + Math.sin(Math.PI * relaxL) * 0.11,
+        THREE.MathUtils.lerp(_lGripRoot.z, standLHandZ, relaxL),
+      );
+      _rHandTargetRoot.set(
+        THREE.MathUtils.lerp(_rGripRoot.x, standRHandX, relaxR) - Math.sin(Math.PI * relaxR) * 0.14,
+        THREE.MathUtils.lerp(_rGripRoot.y, standRHandY, relaxR) + Math.sin(Math.PI * relaxR) * 0.18,
+        THREE.MathUtils.lerp(_rGripRoot.z, standRHandZ, relaxR),
+      );
+      lHandYaw = THREE.MathUtils.lerp(0, STAND_YAW, relaxL);
+      rHandYaw = THREE.MathUtils.lerp(0, STAND_YAW, relaxR);
+      lHandPitch = THREE.MathUtils.lerp(-0.18, 0.04, relaxL);
+      rHandPitch = THREE.MathUtils.lerp(-0.18, 0.04, relaxR);
+    } else if (actionState === 'STANDING') {
+      // Ground-locked natural breathing & subtle weight-shift idle beside parked bike
+      const breath = Math.sin(elapsedSec * 2.1);
+      const weightShift = Math.sin(elapsedSec * 0.65) * 0.014;
+      const lookSweep = Math.sin(elapsedSec * 0.52) * 0.14;
+
+      _pelvisPosRoot.set(
+        STAND_PELVIS_X + weightShift,
+        STAND_PELVIS_Y + breath * 0.004,
+        STAND_PELVIS_Z,
+      );
+      pelvisYaw = STAND_YAW;
+      pelvisRoll = -weightShift * 0.6;
+      torsoPitch = -0.04 + breath * 0.014;
+      torsoRoll = weightShift * 0.4;
+      headPitch = 0.04 - breath * 0.012;
+      headYaw = 0.14 + lookSweep;
+
+      _lFootTargetRoot.set(STAND_L_FOOT_X, BOOT_SOLE_Y, STAND_L_FOOT_Z);
+      _rFootTargetRoot.set(STAND_R_FOOT_X, BOOT_SOLE_Y, STAND_R_FOOT_Z);
+      lFootYaw = STAND_YAW + 0.08;
+      rFootYaw = STAND_YAW - 0.08;
+      lFootPitch = 0;
+      rFootPitch = 0;
+
+      // Natural relaxed arms hanging beside rider hips
+      const cosY = Math.cos(STAND_YAW);
+      const sinY = Math.sin(STAND_YAW);
+      _lHandTargetRoot.set(
+        _pelvisPosRoot.x - 0.22 * cosY,
+        0.765 + breath * 0.008,
+        _pelvisPosRoot.z + 0.22 * sinY + 0.02,
+      );
+      _rHandTargetRoot.set(
+        _pelvisPosRoot.x + 0.22 * cosY,
+        0.765 + breath * 0.008,
+        _pelvisPosRoot.z - 0.22 * sinY - 0.02,
+      );
+      lHandYaw = STAND_YAW;
+      rHandYaw = STAND_YAW;
+      lHandPitch = 0.05;
+      rHandPitch = 0.05;
+    } else if (actionState === 'APPROACHING_BIKE') {
+      // Rider turns toward motorcycle, walks 2 natural articulated steps to beside saddle, reaches for left grip
+      const p = smoothstep01(u);
+      const turnP = segmentProgress(u, 0, 0.35);
+      const reachP = segmentProgress(u, 0.55, 1.0);
+
+      const walkX = THREE.MathUtils.lerp(STAND_PELVIS_X, -0.37, p);
+      const walkZ = THREE.MathUtils.lerp(STAND_PELVIS_Z, _seatRoot.z + 0.02, p);
+      const strideBob = Math.abs(Math.sin(Math.PI * 2 * u)) * 0.018 * (1 - p * 0.3);
+
+      _pelvisPosRoot.set(walkX, STAND_PELVIS_Y + strideBob, walkZ);
+      pelvisYaw = THREE.MathUtils.lerp(STAND_YAW, -1.18, turnP);
+      torsoPitch = THREE.MathUtils.lerp(-0.04, -0.14, reachP);
+      headPitch = -torsoPitch * 0.8;
+      headYaw = THREE.MathUtils.lerp(0.14, 0.04, turnP);
+
+      // Step 1 (0..0.5): right foot steps toward saddle; Step 2 (0.5..1.0): left foot closes beside bike
+      const stepR = segmentProgress(u, 0.08, 0.54);
+      const stepL = segmentProgress(u, 0.48, 0.96);
+
+      _rFootTargetRoot.set(
+        THREE.MathUtils.lerp(STAND_R_FOOT_X, -0.35, stepR),
+        BOOT_SOLE_Y + Math.sin(Math.PI * stepR) * 0.068,
+        THREE.MathUtils.lerp(STAND_R_FOOT_Z, _seatRoot.z + 0.09, stepR),
+      );
+      _lFootTargetRoot.set(
+        THREE.MathUtils.lerp(STAND_L_FOOT_X, STAB_L_FOOT_X - 0.03, stepL),
+        BOOT_SOLE_Y + Math.sin(Math.PI * stepL) * 0.068,
+        THREE.MathUtils.lerp(STAND_L_FOOT_Z, STAB_L_FOOT_Z - 0.02, stepL),
+      );
+      lFootYaw = THREE.MathUtils.lerp(STAND_YAW, -0.78, stepL);
+      rFootYaw = THREE.MathUtils.lerp(STAND_YAW, -0.92, stepR);
+      lFootPitch = 0;
+      rFootPitch = 0;
+
+      // Arms swing subtly during walk, then reach smoothly toward left grip & fuel tank
+      const cosY = Math.cos(pelvisYaw);
+      const sinY = Math.sin(pelvisYaw);
+      const swing = Math.sin(Math.PI * 2 * u) * 0.08 * (1 - reachP);
+
+      const walkLHandX = walkX - 0.21 * cosY - sinY * swing;
+      const walkLHandY = 0.77;
+      const walkLHandZ = walkZ + 0.21 * sinY - cosY * swing;
+
+      const walkRHandX = walkX + 0.21 * cosY + sinY * swing;
+      const walkRHandY = 0.77;
+      const walkRHandZ = walkZ - 0.21 * sinY + cosY * swing;
+
+      _lHandTargetRoot.set(
+        THREE.MathUtils.lerp(walkLHandX, _lGripRoot.x - 0.04, reachP),
+        THREE.MathUtils.lerp(walkLHandY, _lGripRoot.y + 0.02, reachP),
+        THREE.MathUtils.lerp(walkLHandZ, _lGripRoot.z + 0.03, reachP),
+      );
+      _rHandTargetRoot.set(
+        THREE.MathUtils.lerp(walkRHandX, _lGripRoot.x + 0.16, reachP),
+        THREE.MathUtils.lerp(walkRHandY, _rGripRoot.y + 0.06, reachP),
+        THREE.MathUtils.lerp(walkRHandZ, _rGripRoot.z + 0.12, reachP),
+      );
+      lHandYaw = THREE.MathUtils.lerp(pelvisYaw, 0, reachP);
+      rHandYaw = THREE.MathUtils.lerp(pelvisYaw, 0, reachP);
+      lHandPitch = THREE.MathUtils.lerp(0.04, -0.18, reachP);
+      rHandPitch = THREE.MathUtils.lerp(0.04, -0.18, reachP);
+    } else if (actionState === 'MOUNTING') {
+      // Sub-stage 1 (0..0.28): Grab handlebars & plant left foot cleanly beside bike
+      // Sub-stage 2 (0.28..0.74): Swing right leg HIGH over rear seat & rotate hips forward
+      // Sub-stage 3 (0.74..1.00): Settle pelvis onto saddle, lock right & left boots on footpegs BEFORE stand retracts
+      const s1 = segmentProgress(u, 0.0, 0.28);
+      const s2 = segmentProgress(u, 0.28, 0.74);
+      const s3 = segmentProgress(u, 0.74, 1.0);
+
+      const p1x = THREE.MathUtils.lerp(-0.37, -0.34, s1);
+      const p2x = THREE.MathUtils.lerp(p1x, -0.10, s2);
+      const px = THREE.MathUtils.lerp(p2x, _seatedPelvisRoot.x, s3);
+
+      const p1y = THREE.MathUtils.lerp(STAND_PELVIS_Y, _seatedPelvisRoot.y + 0.06, s1);
+      const p2y = THREE.MathUtils.lerp(p1y, _seatedPelvisRoot.y + 0.08, s2);
+      const py = THREE.MathUtils.lerp(p2y, _seatedPelvisRoot.y, s3);
+
+      const p1z = THREE.MathUtils.lerp(_seatRoot.z + 0.02, _seatRoot.z + 0.03, s1);
+      const p2z = THREE.MathUtils.lerp(p1z, _seatedPelvisRoot.z, s2);
+      const pz = THREE.MathUtils.lerp(p2z, _seatedPelvisRoot.z, s3);
+
+      _pelvisPosRoot.set(px, py, pz);
+
+      const yaw1 = THREE.MathUtils.lerp(-1.18, -0.92, s1);
+      const yaw2 = THREE.MathUtils.lerp(yaw1, -0.12, s2);
+      pelvisYaw = THREE.MathUtils.lerp(yaw2, 0, s3);
+      pelvisRoll = Math.sin(Math.PI * s2) * 0.07;
+
+      torsoPitch = THREE.MathUtils.lerp(
+        -0.14,
+        THREE.MathUtils.lerp(-0.32, baseCrouch, s3),
+        Math.max(s1, s2),
+      );
+      headPitch = -torsoPitch * 0.78;
+      headYaw = THREE.MathUtils.lerp(0.04, 0, s2);
+
+      // Hands grip handlebars early (s1) and remain solidly locked on grips through seating
+      _lHandTargetRoot.set(
+        THREE.MathUtils.lerp(_lGripRoot.x - 0.04, _lGripRoot.x, s1),
+        THREE.MathUtils.lerp(_lGripRoot.y + 0.02, _lGripRoot.y, s1),
+        THREE.MathUtils.lerp(_lGripRoot.z + 0.03, _lGripRoot.z, s1),
+      );
+      _rHandTargetRoot.set(
+        THREE.MathUtils.lerp(_lGripRoot.x + 0.16, _rGripRoot.x, segmentProgress(u, 0.04, 0.34)),
+        THREE.MathUtils.lerp(_rGripRoot.y + 0.06, _rGripRoot.y, segmentProgress(u, 0.04, 0.34)),
+        THREE.MathUtils.lerp(_rGripRoot.z + 0.12, _rGripRoot.z, segmentProgress(u, 0.04, 0.34)),
+      );
+      lHandYaw = 0;
+      rHandYaw = 0;
+      lHandPitch = -0.18;
+      rHandPitch = -0.18;
+
+      // Left foot stays grounded until rider is seated, then lifts onto left footpeg cleanly
+      const leftPegLift = segmentProgress(u, 0.76, 1.0);
+      _lFootTargetRoot.set(
+        THREE.MathUtils.lerp(STAB_L_FOOT_X, _lPegRoot.x, leftPegLift) - Math.sin(Math.PI * leftPegLift) * 0.06,
+        THREE.MathUtils.lerp(BOOT_SOLE_Y, _lPegRoot.y, leftPegLift) + Math.sin(Math.PI * leftPegLift) * 0.05,
+        THREE.MathUtils.lerp(STAB_L_FOOT_Z, _lPegRoot.z, leftPegLift),
+      );
+      lFootYaw = THREE.MathUtils.lerp(-0.55 * (1 - s2), 0.08, leftPegLift);
+      lFootPitch = THREE.MathUtils.lerp(0, 0.14, leftPegLift);
+
+      // Right leg arcs smoothly HIGH over rear seat & lands onto right footpeg BEFORE stand retracts
+      if (u < 0.28) {
+        _rFootTargetRoot.set(
+          THREE.MathUtils.lerp(-0.35, -0.32, s1),
+          BOOT_SOLE_Y + s1 * 0.08,
+          THREE.MathUtils.lerp(_seatRoot.z + 0.09, _seatRoot.z + 0.20, s1),
+        );
+        rFootYaw = THREE.MathUtils.lerp(-0.92, -0.65, s1);
+        rFootPitch = s1 * 0.12;
+      } else if (u < 0.74) {
+        const arcLift = Math.sin(Math.PI * s2);
+        const sideCross = s2 < 0.5
+          ? THREE.MathUtils.lerp(-0.32, 0.02, segmentProgress(s2, 0, 0.5))
+          : THREE.MathUtils.lerp(0.02, _rPegRoot.x + 0.05, segmentProgress(s2, 0.5, 1.0));
+        const arcZ = s2 < 0.5
+          ? THREE.MathUtils.lerp(_seatRoot.z + 0.20, TAIL_SWING_Z, segmentProgress(s2, 0, 0.5))
+          : THREE.MathUtils.lerp(TAIL_SWING_Z, _rPegRoot.z + 0.06, segmentProgress(s2, 0.5, 1.0));
+        const arcY = THREE.MathUtils.lerp(BOOT_SOLE_Y + 0.08, _rPegRoot.y + 0.05, s2) + arcLift * (TAIL_CLEAR_Y - 0.34);
+
+        _rFootTargetRoot.set(sideCross, arcY, arcZ);
+        rFootYaw = THREE.MathUtils.lerp(-0.65, -0.08, s2);
+        rFootPitch = arcLift * 0.22;
+      } else {
+        _rFootTargetRoot.set(
+          THREE.MathUtils.lerp(_rPegRoot.x + 0.05, _rPegRoot.x, s3),
+          THREE.MathUtils.lerp(_rPegRoot.y + 0.05, _rPegRoot.y, s3),
+          THREE.MathUtils.lerp(_rPegRoot.z + 0.06, _rPegRoot.z, s3),
+        );
+        rFootYaw = -0.08;
+        rFootPitch = THREE.MathUtils.lerp(0.1, 0.14, s3);
+      }
+    }
+
+    // Apply solved pelvis, torso & helmet orientations in bikeRig.root frame -> bikeBody frame
+    _tmpEuler.set(pelvisPitch, pelvisYaw, pelvisRoll, 'YXZ');
+    _pelvisQuatRoot.setFromEuler(_tmpEuler);
+
+    this.pelvisGroup.position.copy(_pelvisPosRoot).applyMatrix4(_rootToBikeMat);
+    this.pelvisGroup.quaternion.multiplyQuaternions(_rootToBikeRotQuat, _pelvisQuatRoot);
+
+    this.torsoGroup.rotation.set(torsoPitch, torsoYaw, torsoRoll);
+    this.helmetGroup.rotation.set(headPitch, headYaw, headRoll);
+
+    // Refresh rider subtree world matrices after updating pelvis/torso so shoulder & hip sockets are exact
+    this.pelvisGroup.updateMatrixWorld(true);
+
+    // Compute natural anatomical elbow & knee pole hints rotated with rider pelvis yaw
+    const sinYaw = Math.sin(pelvisYaw);
+    const cosYaw = Math.cos(pelvisYaw);
+    const rotOffsetX = (lx: number, lz: number) => lx * cosYaw + lz * sinYaw;
+    const rotOffsetZ = (lx: number, lz: number) => -lx * sinYaw + lz * cosYaw;
+
+    // Elbow poles point behind & outward relative to rider chest
+    _lElbowPoleRoot.set(
+      (_pelvisPosRoot.x + _lHandTargetRoot.x) * 0.5 + rotOffsetX(-0.38, 0.16),
+      (_pelvisPosRoot.y + _lHandTargetRoot.y) * 0.5 + 0.04,
+      (_pelvisPosRoot.z + _lHandTargetRoot.z) * 0.5 + rotOffsetZ(-0.38, 0.16),
+    );
+    _rElbowPoleRoot.set(
+      (_pelvisPosRoot.x + _rHandTargetRoot.x) * 0.5 + rotOffsetX(0.38, 0.16),
+      (_pelvisPosRoot.y + _rHandTargetRoot.y) * 0.5 + 0.04,
+      (_pelvisPosRoot.z + _rHandTargetRoot.z) * 0.5 + rotOffsetZ(0.38, 0.16),
+    );
+
+    // Knee poles bend forward & gently outward along rider facing direction
+    _lKneePoleRoot.set(
+      (_pelvisPosRoot.x + _lFootTargetRoot.x) * 0.5 + rotOffsetX(-0.26, -0.44),
+      (_pelvisPosRoot.y + _lFootTargetRoot.y) * 0.5 + 0.14,
+      (_pelvisPosRoot.z + _lFootTargetRoot.z) * 0.5 + rotOffsetZ(-0.26, -0.44),
+    );
+    _rKneePoleRoot.set(
+      (_pelvisPosRoot.x + _rFootTargetRoot.x) * 0.5 + rotOffsetX(0.28, -0.44),
+      (_pelvisPosRoot.y + _rFootTargetRoot.y) * 0.5 + 0.16,
+      (_pelvisPosRoot.z + _rFootTargetRoot.z) * 0.5 + rotOffsetZ(0.28, -0.44),
+    );
+
+    this.solveRootLimbIK(
+      this.leftArm,
+      this.leftShoulderSocket,
+      _lHandTargetRoot,
+      _lElbowPoleRoot,
+      lHandYaw,
+      lHandPitch,
+      _lHandBike,
+      _lElbowPoleBike,
+      _lShoulder,
+    );
+    this.solveRootLimbIK(
+      this.rightArm,
+      this.rightShoulderSocket,
+      _rHandTargetRoot,
+      _rElbowPoleRoot,
+      rHandYaw,
+      rHandPitch,
+      _rHandBike,
+      _rElbowPoleBike,
+      _rShoulder,
+    );
+    this.solveRootLimbIK(
+      this.leftLeg,
+      this.leftHipSocket,
+      _lFootTargetRoot,
+      _lKneePoleRoot,
+      lFootYaw,
+      lFootPitch,
+      _lFootBike,
+      _lKneePoleBike,
+      _lHip,
+    );
+    this.solveRootLimbIK(
+      this.rightLeg,
+      this.rightHipSocket,
+      _rFootTargetRoot,
+      _rKneePoleRoot,
+      rFootYaw,
+      rFootPitch,
+      _rFootBike,
+      _rKneePoleBike,
+      _rHip,
+    );
   }
 
   public setSuitColor(hex: string): void {

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Activity,
   Camera,
   Eye,
   EyeOff,
@@ -15,6 +16,7 @@ import type {
   CameraMode,
   GameSettings,
   GraphicsQuality,
+  ResolvedGraphicsTier,
   TimeOfDay,
   WeatherMode,
 } from '../types/game';
@@ -22,6 +24,7 @@ import type {
 interface SettingsModalProps {
   open: boolean;
   settings: GameSettings;
+  effectiveGraphicsTier?: ResolvedGraphicsTier;
   onUpdateSettings: (partial: Partial<GameSettings>) => void;
   onResetProgress: () => void;
   onClose: () => void;
@@ -38,6 +41,7 @@ const CAMERA_OPTIONS: { id: CameraMode; label: string }[] = [
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   settings,
+  effectiveGraphicsTier,
   onUpdateSettings,
   onResetProgress,
   onClose,
@@ -87,6 +91,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const controlSensitivity = settings.controlSensitivity ?? 1.0;
   const hudVisible = settings.hudVisible ?? true;
   const vibrationEnabled = settings.vibrationEnabled ?? true;
+  const showPerformanceMonitor = Boolean(settings.showPerformanceMonitor);
+  const configuredQuality = settings.graphicsQuality ?? 'auto';
+  const resolvedTierLabel = effectiveGraphicsTier
+    ? effectiveGraphicsTier.charAt(0).toUpperCase() + effectiveGraphicsTier.slice(1)
+    : 'High';
 
   return (
     <div
@@ -214,12 +223,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   Graphics Quality
                 </span>
                 <span className="text-[10px] text-slate-400">
-                  Full bike geometry on all tiers
+                  {configuredQuality === 'auto'
+                    ? `Active: ${resolvedTierLabel} (adaptive)`
+                    : 'Full bike geometry on all tiers'}
                 </span>
               </div>
-              <div className="grid grid-cols-4 gap-1 rounded-md bg-[#0A0E17] p-1">
+              <div className="grid grid-cols-5 gap-1 rounded-md bg-[#0A0E17] p-1">
                 {(
                   [
+                    { id: 'auto', label: 'Auto' },
                     { id: 'low', label: 'Low' },
                     { id: 'medium', label: 'Medium' },
                     { id: 'high', label: 'High' },
@@ -231,7 +243,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     type="button"
                     onClick={() => onUpdateSettings({ graphicsQuality: opt.id })}
                     className={`rounded py-1.5 text-xs font-semibold transition-colors ${
-                      (settings.graphicsQuality ?? 'high') === opt.id
+                      configuredQuality === opt.id
                         ? 'bg-[#2563EB] text-white'
                         : 'text-slate-400 hover:text-slate-200'
                     }`}
@@ -531,6 +543,34 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   }`}
                 >
                   {vibrationEnabled ? 'On' : 'Off'}
+                </button>
+              </div>
+
+              {/* Optional Performance Monitor */}
+              <div className="flex items-center justify-between gap-3 border-t border-white/8 pt-2.5">
+                <div>
+                  <p className="flex items-center gap-1.5 text-xs font-medium text-white">
+                    <Activity className="h-3.5 w-3.5 text-[#38BDF8]" />
+                    Performance Monitor
+                  </p>
+                  <p className="text-[10px] text-slate-400">
+                    Show live FPS, frame time, resolution &amp; draw calls
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateSettings({
+                      showPerformanceMonitor: !showPerformanceMonitor,
+                    })
+                  }
+                  className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    showPerformanceMonitor
+                      ? 'bg-[#2563EB] text-white'
+                      : 'bg-[#182032] text-slate-300'
+                  }`}
+                >
+                  {showPerformanceMonitor ? 'On' : 'Off'}
                 </button>
               </div>
             </section>

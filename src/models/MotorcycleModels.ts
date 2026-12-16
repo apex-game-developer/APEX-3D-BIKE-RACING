@@ -24,6 +24,14 @@ export interface MotorcycleRigHandles extends BuiltMotorcycleParts {
 export class MotorcycleModelManager {
   private activeRig: MotorcycleRigHandles | null = null;
   private sharedHeadlightPoolTex: THREE.CanvasTexture | null = null;
+  private lowQualityLighting = false;
+
+  public setLowQualityLighting(low: boolean): void {
+    this.lowQualityLighting = low;
+    if (low && this.activeRig?.headlightBeam) {
+      this.activeRig.headlightBeam.visible = false;
+    }
+  }
 
   public mountMotorcycleRig(
     parent: THREE.Object3D,
@@ -70,6 +78,36 @@ export class MotorcycleModelManager {
       roadLightPool,
     };
 
+    if (mode === 'showroom') {
+      const stand = this.activeRig.sideStand;
+      this.applyPhysicsTransform({
+        lateralPositionM: 0,
+        leanAngleDeg: stand ? stand.parkedLeanDeg : 7.5,
+        steerAngleDeg: stand ? stand.parkedSteerDeg : 11,
+        pitchAngleDeg: 0,
+        wheelSpinRad: 0,
+        suspensionCompression: 0,
+        roadSurfaceY: 0,
+        standDeploy01: 1,
+      });
+      this.updateVisualEffects({
+        nitrousActive: false,
+        speedKmh: 0,
+        isDarkOrRain: false,
+        elapsedSec: 0,
+        headlightsOn: true,
+        beamMode: 'low',
+        brakeIntensity: 0,
+        indicatorMode: 'off',
+        indicatorBlinkOn: false,
+        flightActive: false,
+        flightDeploy01: 0,
+        altitudeM: 0,
+        throttle: 0,
+        isShowroom: true,
+      });
+    }
+
     return this.activeRig;
   }
 
@@ -109,11 +147,40 @@ export class MotorcycleModelManager {
     }
 
     const mats = this.activeRig.materials;
+    const isFlying = Boolean(this.activeRig.spec.isFlyingBike);
+    const isTitan = this.activeRig.spec.id === 'titan-aero-x800';
+    const isOmega = this.activeRig.spec.id === 'kestrel-omega-x1000';
     const isSatin = livery.finish === 'satin';
     const isMetallic = livery.finish === 'metallic';
-    const roughness = isSatin ? 0.34 : isMetallic ? 0.18 : 0.14;
-    const metalness = isMetallic ? 0.72 : isSatin ? 0.38 : 0.32;
-    const clearcoat = isSatin ? 0.25 : 1.0;
+    const roughness = isFlying
+      ? isTitan
+        ? 0.24
+        : isOmega
+          ? 0.12
+          : 0.14
+      : isSatin
+        ? 0.34
+        : isMetallic
+          ? 0.18
+          : 0.14;
+    const metalness = isFlying
+      ? isTitan
+        ? 0.88
+        : isOmega
+          ? 0.54
+          : 0.58
+      : isMetallic
+        ? 0.72
+        : isSatin
+          ? 0.38
+          : 0.32;
+    const clearcoat = isFlying
+      ? isTitan
+        ? 0.72
+        : 1.0
+      : isSatin
+        ? 0.25
+        : 1.0;
 
     const effectivePrimary = customization?.bodyColorHex || livery.primaryHex;
     mats.primaryPaint.color.set(effectivePrimary);
@@ -161,10 +228,16 @@ export class MotorcycleModelManager {
         mats.titaniumExhaust.metalness = 0.92;
       }
 
-      this.activeRig.underglowMesh.visible = customization.visualFx === 'underglow';
+      this.activeRig.underglowMesh.visible =
+        isFlying || customization.visualFx === 'underglow';
+      const underglowColor = isFlying
+        ? customization.headlightColorHex ||
+          this.activeRig.spec.flightSpecs?.energySignatureHex ||
+          effectivePrimary
+        : effectivePrimary;
       (
         this.activeRig.underglowMesh.material as THREE.MeshBasicMaterial
-      ).color.set(effectivePrimary);
+      ).color.set(underglowColor);
     }
 
     this.activeRig.livery = livery;
@@ -182,6 +255,11 @@ export class MotorcycleModelManager {
     brakeIntensity?: number;
     indicatorMode?: TurnSignalMode;
     indicatorBlinkOn?: boolean;
+    flightActive?: boolean;
+    flightDeploy01?: number;
+    altitudeM?: number;
+    throttle?: number;
+    isShowroom?: boolean;
   }): void {
     if (!this.activeRig) return;
     const fx = this.activeRig.customization?.visualFx ?? 'nitro-flame';
@@ -196,8 +274,9 @@ export class MotorcycleModelManager {
 
     // 1. Dynamic Front Headlight Beam (Off / Low Beam / High Beam) using centralized per-bike optics
     if (this.activeRig.headlightBeam) {
-      this.activeRig.headlightBeam.visible = lightsOn;
-      if (lightsOn) {
+      const enableSpotBeam = lightsOn && !this.lowQualityLighting;
+      this.activeRig.headlightBeam.visible = enableSpotBeam;
+      if (enableSpotBeam) {
         const envScale = params.isDarkOrRain ? 4.8 : 1.7;
         this.activeRig.headlightBeam.intensity = beamProfile.intensity * envScale;
         this.activeRig.headlightBeam.angle = beamProfile.angle;
@@ -309,8 +388,163 @@ export class MotorcycleModelManager {
       );
     }
 
-    // Underglow visibility
-    this.activeRig.underglowMesh.visible = fx === 'underglow';
+    // Underglow visibility & ground compensation
+    const altM = Math.max(0, params.altitudeM ?? 0);
+    const flightDeploy = THREE.MathUtils.clamp(params.flightDeploy01 ?? 0, 0, 1);
+    const isFlyingNow = Boolean(params.flightActive) || flightDeploy > 0.05;
+    const isShowroom = Boolean(params.isShowroom);
+    const isFlyingBike = Boolean(this.activeRig.spec.isFlyingBike);
+    this.activeRig.underglowMesh.visible =
+      fx === 'underglow' ||
+      (isFlyingBike && (isFlyingNow || isShowroom || params.nitrousActive));
+    this.activeRig.underglowMesh.position.y = 0.022 - altM;
+    const underglowMat = this.activeRig.underglowMesh.material as THREE.MeshBasicMaterial;
+    underglowMat.opacity = isFlyingNow
+      ? 0.36
+      : params.nitrousActive
+        ? 0.34
+        : isShowroom && isFlyingBike
+          ? 0.22
+          : fx === 'underglow'
+            ? 0.4
+            : 0.24;
+
+    if (this.activeRig.roadLightPool) {
+      this.activeRig.roadLightPool.position.y = 0.035 - altM;
+    }
+
+    // Futuristic Flying Superbike Pod Deployment, Thrusters & Illuminated Panels/Wheels/DRL/NOS
+    const flightHandles = this.activeRig.flightAnimHandles;
+    if (flightHandles) {
+      for (const pod of flightHandles.pods) {
+        pod.group.position.set(
+          THREE.MathUtils.lerp(pod.retractedPos[0], pod.deployedPos[0], flightDeploy),
+          THREE.MathUtils.lerp(pod.retractedPos[1], pod.deployedPos[1], flightDeploy),
+          THREE.MathUtils.lerp(pod.retractedPos[2], pod.deployedPos[2], flightDeploy),
+        );
+        pod.group.rotation.set(
+          THREE.MathUtils.lerp(pod.retractedRot[0], pod.deployedRot[0], flightDeploy),
+          THREE.MathUtils.lerp(pod.retractedRot[1], pod.deployedRot[1], flightDeploy),
+          THREE.MathUtils.lerp(pod.retractedRot[2], pod.deployedRot[2], flightDeploy),
+        );
+      }
+
+      const topSpd = Math.max(400, this.activeRig.spec.topSpeedKmh);
+      const speedFactor = Math.min(1, params.speedKmh / topSpd);
+      const thrustDrive = Math.max(
+        flightDeploy * 0.72,
+        (params.throttle ?? 0) * 0.48 + speedFactor * 0.45,
+        params.nitrousActive ? 1.15 : 0,
+      );
+      const pulse = 0.9 + Math.sin(params.elapsedSec * 44) * 0.14;
+      const showPlumes = thrustDrive > 0.08;
+      for (const cone of flightHandles.thrusterCones) {
+        cone.visible = showPlumes;
+        if (showPlumes) {
+          const zLen = (0.35 + thrustDrive * 0.95) * pulse;
+          const xyScale = 0.72 + thrustDrive * 0.45;
+          cone.scale.set(xyScale, xyScale, zLen);
+        }
+      }
+      for (const mat of flightHandles.thrusterMats) {
+        mat.opacity = Math.min(0.95, 0.25 + thrustDrive * 0.62);
+      }
+
+      // HDR-balanced panel & wheel glow (capped <= 5.4 so detail & rider remain razor-clear)
+      const baseGlow = params.isDarkOrRain ? 3.55 : isShowroom ? 3.05 : 2.75;
+      const glowPulse = Math.min(
+        5.4,
+        baseGlow +
+          flightDeploy * 1.1 +
+          (params.nitrousActive ? 1.45 : 0) +
+          Math.sin(params.elapsedSec * 4.8) * 0.24,
+      );
+      for (const mat of flightHandles.emissivePanelMats) {
+        mat.emissiveIntensity = glowPulse;
+      }
+      for (const mat of flightHandles.wheelGlowMats) {
+        mat.emissiveIntensity = Math.min(5.2, glowPulse * (0.92 + speedFactor * 0.3));
+      }
+
+      if (flightHandles.drlMats?.length) {
+        const drlIntensity = lightsOn
+          ? (params.isDarkOrRain ? 3.7 : isShowroom ? 3.25 : 2.8) +
+            Math.sin(params.elapsedSec * 3.2) * 0.15
+          : 1.05;
+        for (const mat of flightHandles.drlMats) {
+          mat.emissiveIntensity = drlIntensity;
+        }
+      }
+
+      if (flightHandles.nosGlowMats?.length) {
+        const nosIntensity = params.nitrousActive
+          ? 4.75 + Math.sin(params.elapsedSec * 34) * 0.45
+          : isShowroom
+            ? 0.95 + Math.sin(params.elapsedSec * 2.8) * 0.18
+            : 0.45 + speedFactor * 1.1;
+        for (const mat of flightHandles.nosGlowMats) {
+          mat.emissiveIntensity = nosIntensity;
+        }
+      }
+
+      if (flightHandles.brakeRotorGlowMats?.length) {
+        const rotorIdle = isShowroom ? 0.9 : params.isDarkOrRain ? 0.8 : 0.55;
+        const rotorBrake =
+          4.55 + Math.sin(params.elapsedSec * 26) * 0.35 * brakeIntensity;
+        const rotorEmissive = THREE.MathUtils.lerp(
+          rotorIdle,
+          rotorBrake,
+          brakeIntensity,
+        );
+        for (const mat of flightHandles.brakeRotorGlowMats) {
+          mat.emissiveIntensity = rotorEmissive;
+        }
+      }
+
+      if (flightHandles.brakeCaliperGlowMats?.length) {
+        const caliperIdle = isShowroom ? 1.05 : params.isDarkOrRain ? 0.95 : 0.65;
+        const caliperBrake =
+          5.0 + Math.sin(params.elapsedSec * 30) * 0.3 * brakeIntensity;
+        const caliperEmissive = THREE.MathUtils.lerp(
+          caliperIdle,
+          caliperBrake,
+          brakeIntensity,
+        );
+        for (const mat of flightHandles.brakeCaliperGlowMats) {
+          mat.emissiveIntensity = caliperEmissive;
+        }
+      }
+
+      if (flightHandles.brakePulseMeshes?.length) {
+        const showPulse = brakeIntensity > 0.03;
+        const pulseOpacity =
+          brakeIntensity * (0.72 + Math.sin(params.elapsedSec * 28) * 0.14);
+        for (const pulseMesh of flightHandles.brakePulseMeshes) {
+          pulseMesh.visible = showPulse;
+          if (showPulse) {
+            (pulseMesh.material as THREE.MeshBasicMaterial).opacity = Math.min(
+              0.92,
+              pulseOpacity,
+            );
+          }
+        }
+      }
+
+      // Ground contact shadow stays pinned to road surface and scales down subtly with altitude
+      const shadowScale = 1 / (1 + altM * 0.14);
+      flightHandles.shadowMesh.position.y = 0.012 - altM;
+      flightHandles.shadowMesh.scale.set(shadowScale, 1, shadowScale);
+      (flightHandles.shadowMesh.material as THREE.MeshBasicMaterial).opacity =
+        0.72 * Math.max(0.18, 1 - altM * 0.065);
+    }
+
+    // Subtle showroom/night glow on custom side-stand neon seams (only when deployed or energized)
+    if (this.activeRig.sideStand?.emissiveMats.length) {
+      const standGlow = 1.6 + Math.sin(params.elapsedSec * 4.5) * 0.35;
+      for (const m of this.activeRig.sideStand.emissiveMats) {
+        m.emissiveIntensity = standGlow;
+      }
+    }
   }
 
   /**
@@ -356,6 +590,10 @@ export class MotorcycleModelManager {
     frontSuspensionCompression?: number;
     rearSuspensionCompression?: number;
     roadSurfaceY?: number;
+    altitudeM?: number;
+    hoverBobPhase?: number;
+    flightDeploy01?: number;
+    standDeploy01?: number;
   }): void {
     if (!this.activeRig) return;
     const {
@@ -370,7 +608,30 @@ export class MotorcycleModelManager {
       frontSuspensionCompression,
       rearSuspensionCompression,
       roadSurfaceY = 0.02,
+      altitudeM = 0,
+      hoverBobPhase = 0,
+      flightDeploy01 = 0,
+      standDeploy01 = 0,
     } = params;
+
+    const stand = this.activeRig.sideStand;
+    if (stand) {
+      // Strictly retracted during flight, hover, or any elevated racing state
+      const effectiveStandDeploy =
+        altitudeM > 0.05 || flightDeploy01 > 0.02
+          ? 0
+          : THREE.MathUtils.clamp(standDeploy01, 0, 1);
+      stand.pivotGroup.quaternion.slerpQuaternions(
+        stand.retractedQuat,
+        stand.deployedQuat,
+        effectiveStandDeploy,
+      );
+      stand.footplateGroup.quaternion.slerpQuaternions(
+        stand.footRestQuat,
+        stand.footLevelQuat,
+        effectiveStandDeploy,
+      );
+    }
 
     const k = this.activeRig.kinematics;
     const leanRad = THREE.MathUtils.degToRad(leanAngleDeg);
@@ -385,7 +646,12 @@ export class MotorcycleModelManager {
     // Keep frontComp read for clarity/fallback consistency (drives chassis pitch in MotorcyclePhysics)
     void frontSuspensionCompression;
 
-    // 1. Ground the rear tire's exact radial shoulder on `roadSurfaceY` at any lean angle
+    // 1. Ground the rear tire's exact radial shoulder on `roadSurfaceY` at any lean angle,
+    // plus airborne altitude + micro anti-gravity hover float when in flight mode
+    const hoverFloatM =
+      altitudeM > 0.15 ? Math.sin(hoverBobPhase) * 0.045 * flightDeploy01 : 0;
+    const effectiveBaseY = roadSurfaceY + Math.max(0, altitudeM) + hoverFloatM;
+
     const cosPhi = Math.cos(leanRad);
     const sinPhi = Math.sin(leanRad);
     const rearEffR = this.computeLeanedTireEffectiveRadius(
@@ -400,7 +666,7 @@ export class MotorcycleModelManager {
     );
     const leanPivotY = Math.max(0, rearEffR - k.rearRadius * cosPhi);
 
-    this.activeRig.root.position.set(lateralPositionM, roadSurfaceY, 0);
+    this.activeRig.root.position.set(lateralPositionM, effectiveBaseY, 0);
     this.activeRig.leanPivot.position.set(0, leanPivotY, 0);
     this.activeRig.leanPivot.rotation.z = leanRad;
 
@@ -451,7 +717,7 @@ export class MotorcycleModelManager {
       return { worldY, dYdS };
     };
 
-    const targetFrontAxleWorldY = roadSurfaceY + frontEffR;
+    const targetFrontAxleWorldY = effectiveBaseY + frontEffR;
     const zeroEval = evaluateFrontAxleWorldY(pitchRad, 0);
     const safeDeriv = Math.max(0.25, zeroEval.dYdS);
     const rawSliderDelta = (targetFrontAxleWorldY - zeroEval.worldY) / safeDeriv;
@@ -510,7 +776,8 @@ export class MotorcycleModelManager {
       const val = rec[key];
       if (
         val instanceof THREE.Texture &&
-        val !== this.sharedHeadlightPoolTex
+        val !== this.sharedHeadlightPoolTex &&
+        !(val.userData as { __cachedSharedTex?: boolean } | undefined)?.__cachedSharedTex
       ) {
         val.dispose();
       }

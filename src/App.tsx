@@ -5,6 +5,7 @@ import { GameplayHUD } from './components/GameplayHUD';
 import { LoadingScreen } from './components/LoadingScreen';
 import { MainMenu } from './components/MainMenu';
 import { MissionsHub } from './components/MissionsHub';
+import { PerformanceOverlay } from './components/PerformanceOverlay';
 import { PoliceChaseHub } from './components/PoliceChaseHub';
 import { ProfileModal } from './components/ProfileModal';
 import { RewardCelebrationModal } from './components/RewardCelebrationModal';
@@ -36,8 +37,10 @@ import type {
   GameSettings,
   LiveMissionNotification,
   LoadingStageEvent,
+  PerformanceStatsSnapshot,
   PoliceChaseChallenge,
   ProgressionSaveData,
+  ResolvedGraphicsTier,
   RewardCelebrationPayload,
   RunSummary,
   ShowroomCameraAngle,
@@ -85,6 +88,16 @@ const INITIAL_TELEMETRY: TelemetrySnapshot = {
   indicatorMode: 'off',
   indicatorBlinkOn: false,
   hornActive: false,
+  isFlyingBike: false,
+  flightActive: false,
+  flightPhase: 'ground',
+  altitudeM: 0,
+  verticalSpeedMs: 0,
+  nosTopSpeedKmh: 335,
+  riderActionState: 'RIDING',
+  isMountFeatureAllowed: false,
+  canDismountBike: false,
+  canMountBike: false,
   modeObjectiveText: null,
   modeProgressRatio: null,
   activeMission: null,
@@ -168,6 +181,9 @@ export default function App() {
   const [activeReward, setActiveReward] =
     useState<RewardCelebrationPayload | null>(null);
   const [contextLost, setContextLost] = useState(false);
+  const [perfStats, setPerfStats] = useState<PerformanceStatsSnapshot | null>(null);
+  const [resolvedGraphicsTier, setResolvedGraphicsTier] =
+    useState<ResolvedGraphicsTier>('high');
 
   const viewport = useViewportOrientation();
   const autoPausedByPortraitRef = useRef(false);
@@ -554,6 +570,12 @@ export default function App() {
         onContextLost: (lost) => {
           setContextLost(lost);
         },
+        onPerformanceStats: (stats) => {
+          setPerfStats(stats);
+        },
+        onGraphicsQualityResolved: (tier) => {
+          setResolvedGraphicsTier(tier);
+        },
       },
       {
         sharedAudio: audioRef.current ?? undefined,
@@ -562,6 +584,7 @@ export default function App() {
     );
 
       engineRef.current = engine;
+      setResolvedGraphicsTier(engine.getEffectiveGraphicsTier());
       void engine.initialize();
     };
 
@@ -884,6 +907,9 @@ export default function App() {
       if (partial.cameraMode) {
         setCameraMode(partial.cameraMode);
       }
+      if (partial.showPerformanceMonitor === false) {
+        setPerfStats(null);
+      }
     },
     [],
   );
@@ -1185,6 +1211,21 @@ export default function App() {
             });
           }}
           onTouchAction={handleTouchAction}
+          onToggleFlight={() => {
+            engineRef.current?.triggerFlightToggle();
+          }}
+          onStabiliseFlight={() => {
+            engineRef.current?.triggerStabiliseFlight();
+          }}
+          onLandFlight={() => {
+            engineRef.current?.triggerLandFlight();
+          }}
+          onGetOffBike={() => {
+            engineRef.current?.requestGetOffBike();
+          }}
+          onGetOnBike={() => {
+            engineRef.current?.requestGetOnBike();
+          }}
           onRestartRun={() =>
             handleStartRace(
               selectedMode,
@@ -1241,12 +1282,19 @@ export default function App() {
       <SettingsModal
         open={settingsOpen}
         settings={saveData.settings}
+        effectiveGraphicsTier={resolvedGraphicsTier}
         onUpdateSettings={handleUpdateSettings}
         onResetProgress={handleResetProgress}
         onClose={() => {
           engineRef.current?.audio.playUiClick('back');
           setSettingsOpen(false);
         }}
+      />
+
+      {/* Optional Performance Monitor (disabled by default in Settings) */}
+      <PerformanceOverlay
+        stats={perfStats}
+        visible={Boolean(saveData.settings.showPerformanceMonitor)}
       />
     </div>
   );

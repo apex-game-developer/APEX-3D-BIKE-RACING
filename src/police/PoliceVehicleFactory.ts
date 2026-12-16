@@ -24,9 +24,12 @@ export interface BuiltPoliceVehicle {
  *  - 'police-interceptor': Elite Stealth Hyper-Interceptor with angular aero wedge & V-blade lightbar
  */
 export class PoliceVehicleFactory {
-  private geometries: THREE.BufferGeometry[] = [];
-  private materials: THREE.Material[] = [];
-  private textures: THREE.Texture[] = [];
+  private geometries = new Set<THREE.BufferGeometry>();
+  private materials = new Set<THREE.Material>();
+  private textures = new Set<THREE.Texture>();
+  private geoCache = new Map<string, THREE.BufferGeometry>();
+  private matCache = new Map<string, THREE.Material>();
+  private texCache = new Map<string, THREE.CanvasTexture>();
 
   private shadowTexture: THREE.CanvasTexture;
   private haloTexture: THREE.CanvasTexture;
@@ -39,17 +42,33 @@ export class PoliceVehicleFactory {
   }
 
   private trackGeo<T extends THREE.BufferGeometry>(geo: T): T {
-    this.geometries.push(geo);
+    this.geometries.add(geo);
     return geo;
   }
 
+  private cachedGeo<T extends THREE.BufferGeometry>(key: string, createFn: () => T): T {
+    const existing = this.geoCache.get(key) as T | undefined;
+    if (existing) return existing;
+    const created = this.trackGeo(createFn());
+    this.geoCache.set(key, created);
+    return created;
+  }
+
   private trackMat<T extends THREE.Material>(mat: T): T {
-    this.materials.push(mat);
+    this.materials.add(mat);
     return mat;
   }
 
+  private cachedMat<T extends THREE.Material>(key: string, createFn: () => T): T {
+    const existing = this.matCache.get(key) as T | undefined;
+    if (existing) return existing;
+    const created = this.trackMat(createFn());
+    this.matCache.set(key, created);
+    return created;
+  }
+
   private trackTex<T extends THREE.Texture>(tex: T): T {
-    this.textures.push(tex);
+    this.textures.add(tex);
     return tex;
   }
 
@@ -296,30 +315,32 @@ export class PoliceVehicleFactory {
    * with authentic sloped hoods, raked windshields, and fastback/SUV rooflines.
    */
   private createSculptedProfileHull(
+    cacheKey: string,
     points: [number, number][],
     width: number,
     bevel = 0.08,
   ): THREE.BufferGeometry {
-    const shape = new THREE.Shape();
-    shape.moveTo(points[0][0], points[0][1]);
-    for (let i = 1; i < points.length; i += 1) {
-      shape.lineTo(points[i][0], points[i][1]);
-    }
-    shape.closePath();
+    return this.cachedGeo(`hull_${cacheKey}`, () => {
+      const shape = new THREE.Shape();
+      shape.moveTo(points[0][0], points[0][1]);
+      for (let i = 1; i < points.length; i += 1) {
+        shape.lineTo(points[i][0], points[i][1]);
+      }
+      shape.closePath();
 
-    const geo = new THREE.ExtrudeGeometry(shape, {
-      depth: width - bevel * 2,
-      bevelEnabled: true,
-      bevelThickness: bevel,
-      bevelSize: bevel * 0.72,
-      bevelSegments: 3,
-      curveSegments: 8,
+      const geo = new THREE.ExtrudeGeometry(shape, {
+        depth: width - bevel * 2,
+        bevelEnabled: true,
+        bevelThickness: bevel,
+        bevelSize: bevel * 0.72,
+        bevelSegments: 3,
+        curveSegments: 8,
+      });
+      geo.translate(0, 0, -(width - bevel * 2) * 0.5);
+      geo.rotateY(-Math.PI / 2);
+      geo.computeVertexNormals();
+      return geo;
     });
-    // Center extrusion along Z, then rotate +Y by -PI/2 so shape-X maps to world +Z (rear) and -X maps to -Z (front)
-    geo.translate(0, 0, -(width - bevel * 2) * 0.5);
-    geo.rotateY(-Math.PI / 2);
-    geo.computeVertexNormals();
-    return this.trackGeo(geo);
   }
 
   private buildWheelAssembly(
@@ -329,45 +350,57 @@ export class PoliceVehicleFactory {
   ): THREE.Group {
     const wheelGroup = new THREE.Group();
 
-    const tireMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x101318,
-        roughness: 0.88,
-        metalness: 0.06,
-      }),
+    const tireMat = this.cachedMat(
+      'wheel_tire',
+      () =>
+        new THREE.MeshStandardMaterial({
+          color: 0x101318,
+          roughness: 0.88,
+          metalness: 0.06,
+        }),
     );
-    const rimMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: archetype === 'police-suv' ? 0x2a313d : 0xcbd5e1,
-        roughness: archetype === 'police-suv' ? 0.42 : 0.24,
-        metalness: 0.85,
-      }),
+    const rimMat = this.cachedMat(
+      `wheel_rim_${archetype === 'police-suv' ? 'suv' : 'std'}`,
+      () =>
+        new THREE.MeshStandardMaterial({
+          color: archetype === 'police-suv' ? 0x2a313d : 0xcbd5e1,
+          roughness: archetype === 'police-suv' ? 0.42 : 0.24,
+          metalness: 0.85,
+        }),
     );
-    const hubMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: archetype === 'police-interceptor' ? 0xe11d48 : 0xd4d4d8,
-        roughness: 0.26,
-        metalness: 0.88,
-      }),
+    const hubMat = this.cachedMat(
+      `wheel_hub_${archetype === 'police-interceptor' ? 'int' : 'std'}`,
+      () =>
+        new THREE.MeshStandardMaterial({
+          color: archetype === 'police-interceptor' ? 0xe11d48 : 0xd4d4d8,
+          roughness: 0.26,
+          metalness: 0.88,
+        }),
     );
 
-    const tireGeo = this.trackGeo(
-      new THREE.CylinderGeometry(radius, radius, width, 18),
-    );
-    tireGeo.rotateZ(Math.PI / 2);
-    const tire = new THREE.Mesh(tireGeo, tireMat);
-    wheelGroup.add(tire);
+    const wKey = `${radius.toFixed(2)}_${width.toFixed(2)}`;
+    const tireGeo = this.cachedGeo(`wheel_tire_g_${wKey}`, () => {
+      const g = new THREE.CylinderGeometry(radius, radius, width, 18);
+      g.rotateZ(Math.PI / 2);
+      return g;
+    });
+    wheelGroup.add(new THREE.Mesh(tireGeo, tireMat));
 
-    const rimGeo = this.trackGeo(
-      new THREE.CylinderGeometry(radius * 0.68, radius * 0.68, width + 0.014, 14),
-    );
-    rimGeo.rotateZ(Math.PI / 2);
-    const rim = new THREE.Mesh(rimGeo, rimMat);
-    wheelGroup.add(rim);
+    const rimGeo = this.cachedGeo(`wheel_rim_g_${wKey}`, () => {
+      const g = new THREE.CylinderGeometry(
+        radius * 0.68,
+        radius * 0.68,
+        width + 0.014,
+        14,
+      );
+      g.rotateZ(Math.PI / 2);
+      return g;
+    });
+    wheelGroup.add(new THREE.Mesh(rimGeo, rimMat));
 
-    // 5-spoke star crossbars so wheel spin is visibly legible
-    const spokeGeo = this.trackGeo(
-      new THREE.BoxGeometry(width + 0.022, radius * 1.18, radius * 0.14),
+    const spokeGeo = this.cachedGeo(
+      `wheel_spoke_g_${wKey}`,
+      () => new THREE.BoxGeometry(width + 0.022, radius * 1.18, radius * 0.14),
     );
     for (let s = 0; s < 3; s += 1) {
       const spoke = new THREE.Mesh(spokeGeo, hubMat);
@@ -375,10 +408,16 @@ export class PoliceVehicleFactory {
       wheelGroup.add(spoke);
     }
 
-    const capGeo = this.trackGeo(
-      new THREE.CylinderGeometry(radius * 0.2, radius * 0.2, width + 0.026, 12),
-    );
-    capGeo.rotateZ(Math.PI / 2);
+    const capGeo = this.cachedGeo(`wheel_cap_g_${wKey}`, () => {
+      const g = new THREE.CylinderGeometry(
+        radius * 0.2,
+        radius * 0.2,
+        width + 0.026,
+        12,
+      );
+      g.rotateZ(Math.PI / 2);
+      return g;
+    });
     wheelGroup.add(new THREE.Mesh(capGeo, hubMat));
 
     return wheelGroup;
@@ -399,68 +438,82 @@ export class PoliceVehicleFactory {
     const length = isSuv ? 5.1 : isInterceptor ? 4.86 : 4.66;
 
     // Shared PBR materials with clear roughness/metalness contrast
-    const primaryPaintMat = this.trackMat(
-      new THREE.MeshPhysicalMaterial({
-        color: isInterceptor ? 0x0d121d : 0x111724,
-        roughness: isInterceptor ? 0.34 : 0.22,
-        metalness: isInterceptor ? 0.55 : 0.42,
-        clearcoat: isInterceptor ? 0.6 : 0.95,
-        clearcoatRoughness: 0.12,
-      }),
+    const primaryPaintMat = this.cachedMat(
+      `primaryPaint_${isInterceptor ? 'int' : 'std'}`,
+      () =>
+        new THREE.MeshPhysicalMaterial({
+          color: isInterceptor ? 0x0d121d : 0x111724,
+          roughness: isInterceptor ? 0.34 : 0.22,
+          metalness: isInterceptor ? 0.55 : 0.42,
+          clearcoat: isInterceptor ? 0.6 : 0.95,
+          clearcoatRoughness: 0.12,
+        }),
     );
 
-    const whiteDoorMat = this.trackMat(
-      new THREE.MeshPhysicalMaterial({
-        color: 0xf4f7fb,
-        roughness: 0.22,
-        metalness: 0.18,
-        clearcoat: 0.92,
-        clearcoatRoughness: 0.1,
-      }),
+    const whiteDoorMat = this.cachedMat(
+      'whiteDoor',
+      () =>
+        new THREE.MeshPhysicalMaterial({
+          color: 0xf4f7fb,
+          roughness: 0.22,
+          metalness: 0.18,
+          clearcoat: 0.92,
+          clearcoatRoughness: 0.1,
+        }),
     );
 
-    const glassMat = this.trackMat(
-      new THREE.MeshPhysicalMaterial({
-        color: 0x09111d,
-        roughness: 0.08,
-        metalness: 0.85,
-        clearcoat: 1.0,
-        clearcoatRoughness: 0.05,
-      }),
+    const glassMat = this.cachedMat(
+      'glass',
+      () =>
+        new THREE.MeshPhysicalMaterial({
+          color: 0x09111d,
+          roughness: 0.08,
+          metalness: 0.85,
+          clearcoat: 1.0,
+          clearcoatRoughness: 0.05,
+        }),
     );
 
-    const trimMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x1a1f2b,
-        roughness: 0.68,
-        metalness: 0.36,
-      }),
+    const trimMat = this.cachedMat(
+      'trim',
+      () =>
+        new THREE.MeshStandardMaterial({
+          color: 0x1a1f2b,
+          roughness: 0.68,
+          metalness: 0.36,
+        }),
     );
 
-    const steelMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x3b4454,
-        roughness: 0.3,
-        metalness: 0.88,
-      }),
+    const steelMat = this.cachedMat(
+      'steel',
+      () =>
+        new THREE.MeshStandardMaterial({
+          color: 0x3b4454,
+          roughness: 0.3,
+          metalness: 0.88,
+        }),
     );
 
-    const headlightMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0xf0f9ff,
-        emissive: 0xdbeafe,
-        emissiveIntensity: 3.4,
-        roughness: 0.12,
-      }),
+    const headlightMat = this.cachedMat(
+      'headlight',
+      () =>
+        new THREE.MeshStandardMaterial({
+          color: 0xf0f9ff,
+          emissive: 0xdbeafe,
+          emissiveIntensity: 3.4,
+          roughness: 0.12,
+        }),
     );
 
-    const taillightMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0xff2238,
-        emissive: 0xe11d48,
-        emissiveIntensity: 2.8,
-        roughness: 0.18,
-      }),
+    const taillightMat = this.cachedMat(
+      'taillight',
+      () =>
+        new THREE.MeshStandardMaterial({
+          color: 0xff2238,
+          emissive: 0xe11d48,
+          emissiveIntensity: 2.8,
+          roughness: 0.18,
+        }),
     );
 
     // Independent per-vehicle emergency strobe materials so every unit flashes authentically
@@ -584,7 +637,12 @@ export class PoliceVehicleFactory {
         [2.48, 1.02],
         [2.52, 0.48],
       ];
-      const hullGeo = this.createSculptedProfileHull(suvProfile, width * 0.96, 0.09);
+      const hullGeo = this.createSculptedProfileHull(
+        'suv',
+        suvProfile,
+        width * 0.96,
+        0.09,
+      );
       const hull = new THREE.Mesh(hullGeo, primaryPaintMat);
       hull.castShadow = true;
       hull.receiveShadow = true;
@@ -700,6 +758,7 @@ export class PoliceVehicleFactory {
         [2.42, 0.3],
       ];
       const hullGeo = this.createSculptedProfileHull(
+        'interceptor',
         interceptorProfile,
         width * 0.96,
         0.07,
@@ -801,6 +860,7 @@ export class PoliceVehicleFactory {
         [2.32, 0.34],
       ];
       const hullGeo = this.createSculptedProfileHull(
+        'sports',
         sportsProfile,
         width * 0.95,
         0.08,
@@ -1011,8 +1071,11 @@ export class PoliceVehicleFactory {
     this.geometries.forEach((g) => g.dispose());
     this.materials.forEach((m) => m.dispose());
     this.textures.forEach((t) => t.dispose());
-    this.geometries = [];
-    this.materials = [];
-    this.textures = [];
+    this.geometries.clear();
+    this.materials.clear();
+    this.textures.clear();
+    this.geoCache.clear();
+    this.matCache.clear();
+    this.texCache.clear();
   }
 }

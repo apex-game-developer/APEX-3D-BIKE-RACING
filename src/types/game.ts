@@ -20,11 +20,29 @@ export type GameMode =
   | 'wheelie-challenge'
   | 'police-chase';
 
+export type RiderActionState =
+  | 'RIDING'
+  | 'STOPPING'
+  | 'PARKING'
+  | 'SIDE_STAND_DEPLOYING'
+  | 'DISMOUNTING'
+  | 'STANDING'
+  | 'APPROACHING_BIKE'
+  | 'MOUNTING'
+  | 'SIDE_STAND_RETRACTING'
+  | 'ENGINE_STARTING';
+
+export function isDismountModeAllowed(mode: GameMode): boolean {
+  return mode === 'free-ride' || mode === 'endless-highway';
+}
+
 export type TimeOfDay = 'morning' | 'afternoon' | 'sunset' | 'night';
 
 export type WeatherMode = 'clear' | 'rain' | 'fog' | 'wet';
 
-export type GraphicsQuality = 'low' | 'medium' | 'high' | 'ultra';
+export type ResolvedGraphicsTier = 'low' | 'medium' | 'high' | 'ultra';
+
+export type GraphicsQuality = 'auto' | ResolvedGraphicsTier;
 
 export type MedalTier = 'bronze' | 'silver' | 'gold';
 
@@ -50,7 +68,19 @@ export type CameraMode =
   | 'side'
   | 'first-person';
 
-export type BikeClass = 'Supersport' | 'Superbike' | 'Streetfighter' | 'Hyperbike';
+export type BikeClass =
+  | 'Supersport'
+  | 'Superbike'
+  | 'Streetfighter'
+  | 'Hyperbike'
+  | 'Premium Flying';
+
+export type FlightPhase =
+  | 'ground'
+  | 'taking-off'
+  | 'flying'
+  | 'stabilizing'
+  | 'landing';
 
 export type ExhaustFinish = 'titanium' | 'carbon' | 'chrome' | 'burnt-blue';
 
@@ -163,6 +193,31 @@ export interface BikeCustomization {
   visualFx: VisualFxType;
 }
 
+export interface BikeAccelerationProfile {
+  pickupSpeed1sKmh: number;      // Target velocity at t = 1.00s from 0 km/h standstill
+  launchResponse: number;        // Throttle/clutch bite response rate (1/s)
+  lowEndTorqueBias: number;      // Base torque curve floor at low RPM (0..1)
+  torqueDeliverScale: number;    // Individual crank-to-wheel torque tuning multiplier
+  rpmBuildRate: number;          // Engine RPM progression rate under throttle (1/s)
+  launchClutchSlipRatio: number; // Launch clutch-slip RPM band fraction (0..1)
+  shiftRpmFactor: number;        // Automatic upshift timing fraction of redlineRpm
+  shiftCooldownSec: number;      // Gear-shift duration (seconds)
+  launchGripG: number;           // Launch tire & chassis traction envelope (G)
+  lowSpeedBoost: number;         // Low-speed drivetrain torque multiplication
+  midSpeedGain: number;          // Midrange acceleration curve shaping
+  highSpeedGain: number;         // High-speed acceleration curve shaping
+}
+
+export interface FlightBikeSpecs {
+  hoverAltitudeM: number;
+  minCruiseAltitudeM: number;
+  maxAltitudeM: number;
+  climbRateMs: number;
+  descendRateMs: number;
+  propulsionLabel: string;
+  energySignatureHex: string;
+}
+
 export interface MotorcycleSpec {
   id: string;
   manufacturer: string;
@@ -175,6 +230,11 @@ export interface MotorcycleSpec {
   torqueNm: number;
   wetWeightKg: number;
   topSpeedKmh: number;
+  nosTopSpeedKmh?: number;
+  nosPowerMultiplier?: number;
+  isFlyingBike?: boolean;
+  brakingCategory?: string;
+  flightSpecs?: FlightBikeSpecs;
   zeroToHundredSec: number;
   redlineRpm: number;
   idleRpm: number;
@@ -188,7 +248,14 @@ export interface MotorcycleSpec {
   description: string;
   liveries: BikeLivery[];
   modelBlueprintId: string;
-  enginePitchProfile: 'inline4' | 'v4' | 'supercharged4';
+  enginePitchProfile:
+    | 'inline4'
+    | 'v4'
+    | 'supercharged4'
+    | 'photon-turbine'
+    | 'plasma-v8'
+    | 'quantum-hyperdrive';
+  accelerationProfile: BikeAccelerationProfile;
   design: MotorcycleDesignDNA;
 }
 
@@ -205,6 +272,7 @@ export interface BikeUpgradeLevels {
 
 export interface EffectiveBikePerformance {
   topSpeedKmh: number;
+  nosTopSpeedKmh: number;
   horsepower: number;
   zeroToHundredSec: number;
   accelerationRating: number; // 0..100
@@ -230,6 +298,11 @@ export interface ControlInputState {
   nitrous: boolean;
   wheelie: boolean;
   horn: boolean;
+  ascend: boolean;
+  descend: boolean;
+  flightToggleRequested: boolean;
+  stabiliseRequested: boolean;
+  landRequested: boolean;
   shiftUpRequested: boolean;
   shiftDownRequested: boolean;
   cameraToggleRequested: boolean;
@@ -238,6 +311,7 @@ export interface ControlInputState {
   indicatorLeftToggleRequested: boolean;
   indicatorRightToggleRequested: boolean;
   hazardToggleRequested: boolean;
+  mountToggleRequested: boolean;
   pauseRequested: boolean;
 }
 
@@ -497,8 +571,18 @@ export interface TelemetrySnapshot {
   indicatorMode: TurnSignalMode;
   indicatorBlinkOn: boolean;
   hornActive: boolean;
+  isFlyingBike: boolean;
+  flightActive: boolean;
+  flightPhase: FlightPhase;
+  altitudeM: number;
+  verticalSpeedMs: number;
+  nosTopSpeedKmh: number;
   environmentId: EnvironmentId;
   weather: WeatherMode;
+  riderActionState: RiderActionState;
+  isMountFeatureAllowed: boolean;
+  canDismountBike: boolean;
+  canMountBike: boolean;
   modeObjectiveText: string | null;
   modeProgressRatio: number | null;
   activeMission: ActiveMissionProgress | null;
@@ -524,6 +608,23 @@ export interface GameSettings {
   vibrationEnabled: boolean;
   showTouchControls: boolean;
   autoTransmission: boolean;
+  showPerformanceMonitor?: boolean;
+}
+
+export interface PerformanceStatsSnapshot {
+  currentFps: number;
+  avgFps: number;
+  frameTimeMs: number;
+  resolutionWidth: number;
+  resolutionHeight: number;
+  dpr: number;
+  configuredQuality: GraphicsQuality;
+  effectiveQuality: ResolvedGraphicsTier;
+  activeTrafficCount: number;
+  activeObjectCount: number;
+  drawCalls: number;
+  triangles: number;
+  approxMemoryMb: number | null;
 }
 
 export interface CareerRecords {

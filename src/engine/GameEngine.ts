@@ -15,27 +15,75 @@ import { RiderModelManager } from '../models/RiderModels';
 import { MotorcyclePhysics } from '../physics/MotorcyclePhysics';
 import { PolicePursuitSystem } from '../police/PolicePursuitSystem';
 import { TrafficSystem } from '../traffic/TrafficSystem';
-import type {
-  ActiveMissionProgress,
-  AppScreen,
-  BikeCustomization,
-  BikeUpgradeLevels,
-  CameraMode,
-  CareerMission,
-  EnvironmentId,
-  GameMode,
-  GameSettings,
-  GraphicsQuality,
-  HeadlightBeamMode,
-  LoadingStageEvent,
-  PoliceChaseChallenge,
-  PoliceChaseSnapshot,
-  ShowroomCameraAngle,
-  TelemetrySnapshot,
-  TimeOfDay,
-  TurnSignalMode,
-  WeatherMode,
+import {
+  isDismountModeAllowed,
+  type ActiveMissionProgress,
+  type AppScreen,
+  type BikeCustomization,
+  type BikeUpgradeLevels,
+  type CameraMode,
+  type CareerMission,
+  type ControlInputState,
+  type EnvironmentId,
+  type GameMode,
+  type GameSettings,
+  type GraphicsQuality,
+  type HeadlightBeamMode,
+  type LoadingStageEvent,
+  type MotorcycleSpec,
+  type PerformanceStatsSnapshot,
+  type PoliceChaseChallenge,
+  type PoliceChaseSnapshot,
+  type ResolvedGraphicsTier,
+  type RiderActionState,
+  type ShowroomCameraAngle,
+  type TelemetrySnapshot,
+  type TimeOfDay,
+  type TurnSignalMode,
+  type WeatherMode,
 } from '../types/game';
+
+const ACTION_PHASE_DURATIONS: Record<RiderActionState, number> = {
+  RIDING: 0,
+  STOPPING: 0.16,
+  PARKING: 0.42,
+  SIDE_STAND_DEPLOYING: 0.68,
+  DISMOUNTING: 1.55,
+  STANDING: 0,
+  APPROACHING_BIKE: 0.8,
+  MOUNTING: 1.35,
+  SIDE_STAND_RETRACTING: 0.58,
+  ENGINE_STARTING: 0.78,
+};
+
+function smoothstep01(x: number): number {
+  const t = THREE.MathUtils.clamp(x, 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+const ZEROED_RIDER_LOCKED_INPUT: ControlInputState = {
+  throttle: 0,
+  brake: 0,
+  steer: 0,
+  nitrous: false,
+  wheelie: false,
+  horn: false,
+  ascend: false,
+  descend: false,
+  flightToggleRequested: false,
+  stabiliseRequested: false,
+  landRequested: false,
+  shiftUpRequested: false,
+  shiftDownRequested: false,
+  cameraToggleRequested: false,
+  headlightToggleRequested: false,
+  beamModeToggleRequested: false,
+  indicatorLeftToggleRequested: false,
+  indicatorRightToggleRequested: false,
+  hazardToggleRequested: false,
+  pauseRequested: false,
+  mountToggleRequested: false,
+};
 
 // Pre-allocated scratch vectors for zero-GC render loop
 const _camTargetPos = new THREE.Vector3();
@@ -73,6 +121,8 @@ export interface GameEngineCallbacks {
   onPauseToggle?: (paused: boolean) => void;
   onCameraModeChanged?: (mode: CameraMode) => void;
   onContextLost?: (lost: boolean) => void;
+  onPerformanceStats?: (stats: PerformanceStatsSnapshot) => void;
+  onGraphicsQualityResolved?: (tier: ResolvedGraphicsTier) => void;
 }
 
 export class GameEngine {
@@ -91,6 +141,9 @@ export class GameEngine {
   private hemiLight: THREE.HemisphereLight;
   private rimLight: THREE.DirectionalLight;
   private showroomSpot: THREE.SpotLight;
+  private showroomRimLightA: THREE.SpotLight;
+  private showroomRimLightB: THREE.SpotLight;
+  private showroomUnderFill: THREE.PointLight;
 
   // Modular subsystems
   public readonly environment: CityEnvironment;
@@ -121,7 +174,9 @@ export class GameEngine {
   private timeOfDay: TimeOfDay = 'sunset';
   private weather: WeatherMode = 'clear';
   private cameraMode: CameraMode = 'chase';
-  private graphicsQuality: GraphicsQuality = 'high';
+  private configuredQuality: GraphicsQuality = 'auto';
+  private effectiveQuality: ResolvedGraphicsTier = 'high';
+  private isLikelyMobileDevice = false;
   private headlightsOn = true;
   private beamMode: HeadlightBeamMode = 'low';
   private indicatorMode: TurnSignalMode = 'off';
@@ -129,6 +184,7 @@ export class GameEngine {
   private indicatorBlinkOn = false;
   private hornActive = false;
   private activeBikeId: string;
+  private activeSpec: MotorcycleSpec;
   private activeLiveryId: string;
   private activeCustomization: BikeCustomization = { ...DEFAULT_BIKE_CUSTOMIZATION };
 
@@ -142,6 +198,8 @@ export class GameEngine {
   private disposed = false;
   private contextLost = false;
   private renderPaused = false;
+  private pausedSettledRendered = false;
+  private tabHidden = false;
   private loopRunning = false;
   private ownsAudio = true;
   private frameId = 0;
@@ -149,6 +207,19 @@ export class GameEngine {
   private menuElapsed = 0;
   private menuWheelSpinRad = 0;
   private vibrationEnabled = true;
+
+  // Smart Auto-Quality hysteresis & optional Performance Monitor telemetry
+  private autoScaleWarmupTimer = 2.0;
+  private autoScaleWindowSec = 0;
+  private autoScaleWindowFrames = 0;
+  private autoScaleLowWindows = 0;
+  private autoScaleHighSec = 0;
+  private autoScaleCooldownSec = 0;
+
+  private performanceMonitorEnabled = false;
+  private perfMonitorIntervalSec = 0;
+  private perfMonitorFrames = 0;
+  private perfAvgFps = 60;
 
   // Gameplay session metrics
   private sessionTimeSec = 0;
@@ -168,6 +239,21 @@ export class GameEngine {
   private collisionWarning = false;
   private telemetryAccumulator = 0;
   private cameraShake = 0;
+
+  // Rider disembark / parking / remount state machine (strictly Free Ride & Endless Highway)
+  private riderActionState: RiderActionState = 'RIDING';
+  private actionPhaseElapsed = 0;
+  private actionTotalElapsed = 0;
+  private standDeploy01 = 0;
+  private parkedLeanFactor = 0;
+  private parkingStartLeanDeg = 0;
+  private parkingStartSteerDeg = 0;
+  private parkingStartPitchDeg = 0;
+  private hasActiveRidingInput = false;
+  private standSoundPlayed = false;
+  private engineStartCuePlayed = false;
+  private stepCueStage = 0;
+
   private resizeSettleTimer: number | null = null;
   private containerResizeObserver: ResizeObserver | null = null;
   private lastViewportWidth = 0;
@@ -192,14 +278,20 @@ export class GameEngine {
     this.renderPaused = Boolean(options?.startRenderPaused);
     this.ownsAudio = !options?.sharedAudio;
     this.activeBikeId = initialBikeId;
+    this.activeSpec = getMotorcycleById(initialBikeId);
     this.activeLiveryId = initialLiveryId;
     this.activeCustomization = { ...DEFAULT_BIKE_CUSTOMIZATION, ...initialCustomization };
     this.environmentId = initialSettings.environmentId ?? 'metropolitan';
     this.timeOfDay = initialSettings.timeOfDay ?? 'sunset';
     this.weather = initialSettings.weather ?? 'clear';
     this.cameraMode = initialSettings.cameraMode ?? 'chase';
+    this.performanceMonitorEnabled = Boolean(initialSettings.showPerformanceMonitor);
 
     this.isSoftwareGl = detectSoftwareWebGL();
+    this.isLikelyMobileDevice =
+      typeof window !== 'undefined' &&
+      (Boolean(window.matchMedia?.('(pointer: coarse)').matches) ||
+        /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent ?? ''));
 
     const width = Math.max(1, container.clientWidth || window.innerWidth);
     const height = Math.max(1, container.clientHeight || window.innerHeight);
@@ -274,17 +366,55 @@ export class GameEngine {
 
     this.showroomSpot = new THREE.SpotLight(
       0xfff5e8,
-      46,
+      52,
       24,
       Math.PI / 4,
-      0.6,
-      1.25,
+      0.58,
+      1.2,
     );
     this.showroomSpot.position.set(4.5, 6.0, 4.5);
     this.showroomSpot.target.position.set(0, 0.55, 0);
+    this.showroomSpot.castShadow = !this.isSoftwareGl;
+    this.showroomSpot.shadow.mapSize.set(1024, 1024);
+    this.showroomSpot.shadow.camera.near = 1.5;
+    this.showroomSpot.shadow.camera.far = 16;
+    this.showroomSpot.shadow.bias = -0.0004;
     this.showroomSpot.visible = false;
     this.scene.add(this.showroomSpot);
     this.scene.add(this.showroomSpot.target);
+
+    this.showroomRimLightA = new THREE.SpotLight(
+      0x38bdf8,
+      36,
+      18,
+      Math.PI / 3.4,
+      0.7,
+      1.2,
+    );
+    this.showroomRimLightA.position.set(-4.1, 2.75, 3.65);
+    this.showroomRimLightA.target.position.set(0, 0.56, 0);
+    this.showroomRimLightA.visible = false;
+    this.scene.add(this.showroomRimLightA);
+    this.scene.add(this.showroomRimLightA.target);
+
+    this.showroomRimLightB = new THREE.SpotLight(
+      0x93c5fd,
+      28,
+      18,
+      Math.PI / 3.4,
+      0.72,
+      1.2,
+    );
+    this.showroomRimLightB.position.set(4.3, 2.5, -2.9);
+    this.showroomRimLightB.target.position.set(0, 0.58, 0);
+    this.showroomRimLightB.visible = false;
+    this.scene.add(this.showroomRimLightB);
+    this.scene.add(this.showroomRimLightB.target);
+
+    this.showroomUnderFill = new THREE.PointLight(0x38bdf8, 2.4, 4.6, 1.6);
+    this.showroomUnderFill.position.set(0, 0.24, 0);
+    this.showroomUnderFill.visible = false;
+    this.scene.add(this.showroomUnderFill);
 
     // Instantiate modular subsystems
     const maxAnisotropy = Math.min(
@@ -309,7 +439,7 @@ export class GameEngine {
     this.input = new InputController();
     this.audio = options?.sharedAudio ?? new AudioEngine();
     this.audio.setSettings(initialSettings);
-    this.audio.setEngineProfile(spec.design.engineLayout);
+    this.audio.setEngineProfile(spec.enginePitchProfile ?? spec.design.engineLayout);
     this.audio.setBikeHornConfig(getBikeLightingAudioConfig(spec).horn);
     this.audio.armAutoplayUnlock();
 
@@ -319,7 +449,7 @@ export class GameEngine {
     this.scene.add(this.police.group);
 
     this.initMotionEffects();
-    this.applyGraphicsQuality(initialSettings.graphicsQuality ?? 'high');
+    this.applyGraphicsQuality(initialSettings.graphicsQuality ?? 'auto');
 
     this.environment.applyAtmosphere(
       this.timeOfDay,
@@ -340,6 +470,7 @@ export class GameEngine {
       passive: true,
     });
     document.addEventListener('fullscreenchange', this.handleOrientationResize);
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
     window.visualViewport?.addEventListener('resize', this.handleResize, {
       passive: true,
     });
@@ -439,6 +570,7 @@ export class GameEngine {
     speedKmh: number,
     lateralX: number,
     nitrousActive: boolean,
+    altitudeM = 0,
   ): void {
     const streakAlpha = THREE.MathUtils.clamp(
       (speedKmh - 185) / 150 + (nitrousActive ? 0.35 : 0),
@@ -446,10 +578,11 @@ export class GameEngine {
       0.55,
     );
     this.speedLines.visible = streakAlpha > 0.03;
+    this.speedLines.position.y = altitudeM;
     if (this.speedLines.visible) {
       this.speedLineMat.opacity = streakAlpha;
       this.speedLineMat.color.setHex(nitrousActive ? 0x38bdf8 : 0xe2f1ff);
-      const streakLen = 1.8 + Math.min(5.5, speedMs * 0.055);
+      const streakLen = 1.8 + Math.min(7.5, speedMs * 0.055);
       const pos = this.speedLinePositions;
       for (let i = 0; i < SPEED_STREAK_COUNT; i += 1) {
         const idx = i * 6;
@@ -639,6 +772,10 @@ export class GameEngine {
     },
   ): void {
     this.screen = nextScreen;
+    this.pausedSettledRendered = false;
+    this.autoScaleWarmupTimer = 2.0;
+    this.autoScaleWindowSec = 0;
+    this.autoScaleWindowFrames = 0;
     if (options?.bikeId) this.activeBikeId = options.bikeId;
     if (options?.liveryId) this.activeLiveryId = options.liveryId;
     if (options?.customization) {
@@ -675,6 +812,7 @@ export class GameEngine {
     }
 
     const spec = getMotorcycleById(this.activeBikeId);
+    this.activeSpec = spec;
     const livery =
       spec.liveries.find((l) => l.id === this.activeLiveryId) ?? spec.liveries[0];
 
@@ -688,7 +826,7 @@ export class GameEngine {
     this.physics.setSurfaceWetness(
       this.weather === 'rain' || this.weather === 'wet',
     );
-    this.audio.setEngineProfile(spec.design.engineLayout);
+    this.audio.setEngineProfile(spec.enginePitchProfile ?? spec.design.engineLayout);
     this.audio.setBikeHornConfig(getBikeLightingAudioConfig(spec).horn);
 
     if (
@@ -714,6 +852,9 @@ export class GameEngine {
       this.police.stopChase();
       this.latestPoliceSnapshot = null;
       this.showroomSpot.visible = false;
+      this.showroomRimLightA.visible = false;
+      this.showroomRimLightB.visible = false;
+      this.showroomUnderFill.visible = false;
       this.speedLines.visible = false;
       this.sparkLines.visible = false;
       this.riderModels.unmount();
@@ -768,10 +909,12 @@ export class GameEngine {
         this.audio.setMusicPlaying(true, 'menu');
       }
       this.hornActive = false;
+      this.resetRiderActionState();
       this.isPaused = false;
       this.isFinished = false;
       this.camera.updateProjectionMatrix();
     } else if (nextScreen === 'showroom') {
+      this.resetRiderActionState();
       this.environment.setStageMode('showroom');
       this.traffic.setVisible(false);
       this.police.stopChase();
@@ -784,18 +927,19 @@ export class GameEngine {
       this.isPaused = false;
       this.isFinished = false;
 
-      this.scene.background = new THREE.Color(0x0b0e16);
-      this.scene.fog = new THREE.FogExp2(0x0b0e16, 0.02);
-      this.keyLight.color.setHex(0xfff2e2);
-      this.keyLight.intensity = 1.85;
+      this.scene.background = new THREE.Color(0x070910);
+      this.scene.fog = new THREE.FogExp2(0x070910, 0.02);
       this.keyLight.position.set(7, 11, 8);
       this.hemiLight.color.setHex(0x9cb8e2);
-      this.hemiLight.groundColor.setHex(0x1b202c);
-      this.hemiLight.intensity = 1.05;
+      this.hemiLight.groundColor.setHex(0x161a24);
+      this.hemiLight.intensity = 0.96;
       this.showroomSpot.visible = true;
+      this.showroomRimLightA.visible = true;
+      this.showroomRimLightB.visible = true;
+      this.showroomUnderFill.visible = true;
 
       const accentHex = this.activeCustomization.bodyColorHex || livery.primaryHex;
-      this.environment.setShowroomAccentColor(accentHex);
+      this.applyShowroomLightingTheme(spec.id, accentHex);
       this.riderModels.unmount();
       this.motorcycleModels.mountMotorcycleRig(
         this.environment.turntableGroup,
@@ -806,8 +950,8 @@ export class GameEngine {
       );
 
       this.camera.fov = 38;
-      this.camera.position.set(2.55, 1.25, 2.75);
-      this.orbitControls.target.set(0, 0.58, 0);
+      this.camera.position.set(-2.55, 1.18, -2.55);
+      this.orbitControls.target.set(0, 0.56, 0);
       this.orbitControls.enabled = true;
       this.orbitControls.update();
       this.camera.updateProjectionMatrix();
@@ -848,6 +992,9 @@ export class GameEngine {
       this.traffic.setVisible(true);
       this.traffic.resetForRun();
       this.showroomSpot.visible = false;
+      this.showroomRimLightA.visible = false;
+      this.showroomRimLightB.visible = false;
+      this.showroomUnderFill.visible = false;
 
       // Auto-configure motorcycle headlights cleanly for night/fog/rain visibility
       this.headlightsOn = true;
@@ -883,6 +1030,7 @@ export class GameEngine {
       this.riderModels.setFirstPersonMode(this.cameraMode === 'first-person');
 
       this.physics.reset(true);
+      this.resetRiderActionState();
       this.sessionTimeSec = 0;
       this.timeRemainingSec = mission
         ? mission.timeLimitSec
@@ -928,6 +1076,7 @@ export class GameEngine {
         suspensionCompression: ps.suspensionCompression,
         frontSuspensionCompression: ps.frontSuspensionCompression,
         rearSuspensionCompression: ps.rearSuspensionCompression,
+        standDeploy01: 0,
       });
       this.riderModels.updatePosture(0.016, ps.speedKmh, ps.leanAngleDeg, 0, 0, 0);
 
@@ -939,6 +1088,119 @@ export class GameEngine {
       this.audio.setMusicPlaying(true, 'race');
       this.emitTelemetryNow();
     }
+  }
+
+  private resetRiderActionState(): void {
+    this.riderActionState = 'RIDING';
+    this.actionPhaseElapsed = 0;
+    this.actionTotalElapsed = 0;
+    this.standDeploy01 = 0;
+    this.parkedLeanFactor = 0;
+    this.parkingStartLeanDeg = 0;
+    this.parkingStartSteerDeg = 0;
+    this.parkingStartPitchDeg = 0;
+    this.hasActiveRidingInput = false;
+    this.standSoundPlayed = false;
+    this.engineStartCuePlayed = false;
+    this.stepCueStage = 0;
+  }
+
+  private isBikeStableForDismount(): boolean {
+    if (this.screen !== 'racing' || this.isPaused || this.isFinished) {
+      return false;
+    }
+    if (!isDismountModeAllowed(this.gameMode)) {
+      return false;
+    }
+    if (this.riderActionState !== 'RIDING') {
+      return false;
+    }
+    const ps = this.physics.state;
+    const isStopped = Math.abs(ps.speedMs) < 0.04 && Math.round(ps.speedKmh) === 0;
+    const isUpright =
+      Math.abs(ps.leanAngleDeg) < 2.8 &&
+      Math.abs(ps.pitchAngleDeg) < 2.8 &&
+      Math.abs(ps.lateralVelocityMs) < 0.16;
+    const noWheelie = !ps.isWheelie && Math.abs(ps.wheelieAngleDeg) < 1.2;
+    const isGrounded =
+      !ps.flightActive &&
+      ps.flightPhase === 'ground' &&
+      ps.altitudeM <= 0.02 &&
+      ps.flightDeploy01 <= 0.02;
+    return isStopped && isUpright && noWheelie && isGrounded && !this.hasActiveRidingInput;
+  }
+
+  private shouldEngineAudioRun(): boolean {
+    if (this.isPaused || this.isFinished) return false;
+    if (this.riderActionState === 'RIDING' || this.riderActionState === 'STOPPING') {
+      return true;
+    }
+    if (this.riderActionState === 'ENGINE_STARTING') {
+      const dur = Math.max(0.01, ACTION_PHASE_DURATIONS.ENGINE_STARTING);
+      return this.actionPhaseElapsed / dur >= 0.42;
+    }
+    return false;
+  }
+
+  public requestGetOffBike(): boolean {
+    if (!this.isBikeStableForDismount()) {
+      return false;
+    }
+    const ps = this.physics.state;
+    ps.speedMs = 0;
+    ps.speedKmh = 0;
+    ps.lateralVelocityMs = 0;
+    ps.frontWheelAngularVelRadS = 0;
+    ps.rearWheelAngularVelRadS = 0;
+    this.hornActive = false;
+    this.audio.setHornActive(false);
+    this.input.resetTouch();
+
+    this.parkingStartLeanDeg = ps.leanAngleDeg;
+    this.parkingStartSteerDeg = ps.steerAngleDeg;
+    this.parkingStartPitchDeg = ps.pitchAngleDeg;
+    this.standDeploy01 = 0;
+    this.parkedLeanFactor = 0;
+    this.actionPhaseElapsed = 0;
+    this.actionTotalElapsed = 0;
+    this.standSoundPlayed = false;
+    this.engineStartCuePlayed = false;
+    this.stepCueStage = 0;
+
+    const needsSettle =
+      Math.abs(ps.leanAngleDeg) > 0.25 ||
+      Math.abs(ps.steerAngleDeg) > 0.6 ||
+      Math.abs(ps.pitchAngleDeg) > 0.25;
+    this.riderActionState = needsSettle ? 'STOPPING' : 'PARKING';
+    if (!needsSettle) {
+      this.audio.setEngineRunning(false);
+    }
+    this.audio.playUiClick('select');
+    this.triggerHaptic(10);
+    this.emitTelemetryNow();
+    return true;
+  }
+
+  public requestGetOnBike(): boolean {
+    if (this.screen !== 'racing' || this.isPaused || this.isFinished) {
+      return false;
+    }
+    if (!isDismountModeAllowed(this.gameMode)) {
+      return false;
+    }
+    if (this.riderActionState !== 'STANDING') {
+      return false;
+    }
+    this.input.resetTouch();
+    this.riderActionState = 'APPROACHING_BIKE';
+    this.actionPhaseElapsed = 0;
+    this.standSoundPlayed = false;
+    this.engineStartCuePlayed = false;
+    this.stepCueStage = 0;
+    this.audio.playUiClick('select');
+    this.triggerHaptic(10);
+    this.emitTelemetryNow();
+    return true;
   }
 
   private snapCameraForRacing(lateralX: number): void {
@@ -978,12 +1240,13 @@ export class GameEngine {
       this.activeCustomization = { ...DEFAULT_BIKE_CUSTOMIZATION, ...customization };
     }
     const spec = getMotorcycleById(bikeId);
+    this.activeSpec = spec;
     const livery =
       spec.liveries.find((l) => l.id === liveryId) ?? spec.liveries[0];
 
     const accentHex = this.activeCustomization.bodyColorHex || livery.primaryHex;
-    this.environment.setShowroomAccentColor(accentHex);
-    this.audio.setEngineProfile(spec.design.engineLayout);
+    this.applyShowroomLightingTheme(spec.id, accentHex);
+    this.audio.setEngineProfile(spec.enginePitchProfile ?? spec.design.engineLayout);
     this.audio.setBikeHornConfig(getBikeLightingAudioConfig(spec).horn);
 
     if (this.screen === 'showroom') {
@@ -1024,11 +1287,47 @@ export class GameEngine {
   }
 
   private getEffectivePixelRatio(): number {
-    if (this.isSoftwareGl || this.graphicsQuality === 'low') return 1;
+    if (this.isSoftwareGl || this.effectiveQuality === 'low') return 1;
     const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-    if (this.graphicsQuality === 'medium') return Math.min(dpr, 1.35);
-    if (this.graphicsQuality === 'ultra') return Math.min(dpr, 2.5);
-    return Math.min(dpr, 2);
+    if (this.effectiveQuality === 'medium') return Math.min(dpr, 1.25);
+    if (this.effectiveQuality === 'ultra') return Math.min(dpr, 2.0);
+    return Math.min(dpr, 1.75);
+  }
+
+  private pickInitialAutoTier(): ResolvedGraphicsTier {
+    if (this.isSoftwareGl) return 'low';
+    const nav = (typeof navigator !== 'undefined' ? navigator : undefined) as
+      | (Navigator & { deviceMemory?: number })
+      | undefined;
+    const mem = nav?.deviceMemory;
+    const cores = nav?.hardwareConcurrency;
+
+    if ((typeof mem === 'number' && mem <= 2) || (typeof cores === 'number' && cores <= 2)) {
+      return 'low';
+    }
+    if (this.isLikelyMobileDevice) {
+      if (typeof mem === 'number' && mem <= 4) return 'medium';
+      if (typeof cores === 'number' && cores <= 4) return 'medium';
+      return 'medium';
+    }
+    if (typeof cores === 'number' && cores <= 4) {
+      return 'medium';
+    }
+    return 'high';
+  }
+
+  public getEffectiveGraphicsTier(): ResolvedGraphicsTier {
+    return this.effectiveQuality;
+  }
+
+  public setPerformanceMonitorEnabled(enabled: boolean): void {
+    this.performanceMonitorEnabled = enabled;
+    this.perfMonitorIntervalSec = 0;
+    this.perfMonitorFrames = 0;
+    this.perfAvgFps = 60;
+    if (enabled && !this.disposed) {
+      this.emitPerformanceStatsNow(0.016);
+    }
   }
 
   private triggerHaptic(pattern: number | number[]): void {
@@ -1042,43 +1341,132 @@ export class GameEngine {
     }
   }
 
+  private applyShowroomLightingTheme(bikeId: string, fallbackHex: string): void {
+    if (bikeId === 'apex-phantom-x600') {
+      this.environment.setShowroomAccentColor('#0EA5E9', '#7DD3FC');
+      this.showroomSpot.color.set('#ECF5FF');
+      this.showroomSpot.intensity = 54;
+      this.showroomRimLightA.color.set('#0EA5E9');
+      this.showroomRimLightA.intensity = 42;
+      this.showroomRimLightB.color.set('#93C5FD');
+      this.showroomRimLightB.intensity = 30;
+      this.showroomUnderFill.color.set('#0EA5E9');
+      this.showroomUnderFill.intensity = 2.6;
+      this.keyLight.color.set('#E6F1FF');
+      this.keyLight.intensity = 1.65;
+    } else if (bikeId === 'titan-aero-x800') {
+      this.environment.setShowroomAccentColor('#FF2442', '#DCE6F5');
+      this.showroomSpot.color.set('#F5F8FF');
+      this.showroomSpot.intensity = 56;
+      this.showroomRimLightA.color.set('#FF2442');
+      this.showroomRimLightA.intensity = 44;
+      this.showroomRimLightB.color.set('#E2E8F0');
+      this.showroomRimLightB.intensity = 34;
+      this.showroomUnderFill.color.set('#FF2442');
+      this.showroomUnderFill.intensity = 2.5;
+      this.keyLight.color.set('#EEF4FC');
+      this.keyLight.intensity = 1.72;
+    } else if (bikeId === 'kestrel-omega-x1000') {
+      this.environment.setShowroomAccentColor('#A855F7', '#F6C84C');
+      this.showroomSpot.color.set('#FFF2D4');
+      this.showroomSpot.intensity = 60;
+      this.showroomRimLightA.color.set('#F6C84C');
+      this.showroomRimLightA.intensity = 48;
+      this.showroomRimLightB.color.set('#A855F7');
+      this.showroomRimLightB.intensity = 46;
+      this.showroomUnderFill.color.set('#A855F7');
+      this.showroomUnderFill.intensity = 3.1;
+      this.keyLight.color.set('#FFECC4');
+      this.keyLight.intensity = 1.78;
+    } else {
+      this.environment.setShowroomAccentColor(fallbackHex, '#93C5FD');
+      this.showroomSpot.color.set('#FFF5E8');
+      this.showroomSpot.intensity = 48;
+      this.showroomRimLightA.color.set(fallbackHex);
+      this.showroomRimLightA.intensity = 28;
+      this.showroomRimLightB.color.set('#93C5FD');
+      this.showroomRimLightB.intensity = 22;
+      this.showroomUnderFill.color.set(fallbackHex);
+      this.showroomUnderFill.intensity = 1.6;
+      this.keyLight.color.set('#FFF2E2');
+      this.keyLight.intensity = 1.85;
+    }
+  }
+
   public applyGraphicsQuality(quality: GraphicsQuality): void {
-    this.graphicsQuality = quality;
+    this.configuredQuality = quality;
+    this.autoScaleLowWindows = 0;
+    this.autoScaleHighSec = 0;
+    this.autoScaleCooldownSec = 0;
+    this.autoScaleWarmupTimer = 2.0;
+
+    const resolvedTier: ResolvedGraphicsTier =
+      quality === 'auto' ? this.pickInitialAutoTier() : quality;
+    this.applyResolvedQualityTier(resolvedTier);
+  }
+
+  private applyResolvedQualityTier(tier: ResolvedGraphicsTier): void {
+    this.effectiveQuality = tier;
+    this.pausedSettledRendered = false;
+
     const targetDpr = this.getEffectivePixelRatio();
     this.renderer.setPixelRatio(targetDpr);
     this.lastViewportDpr = targetDpr;
 
-    if (quality === 'low') {
+    if (tier === 'low') {
       this.renderer.shadowMap.enabled = false;
       this.keyLight.castShadow = false;
-      this.environment.setRainParticleScale(0.35);
-      this.traffic.setMaxActiveCap(14);
-    } else if (quality === 'medium') {
+      this.showroomSpot.castShadow = false;
+      this.traffic.setShadowsEnabled(false);
+      this.traffic.setMaxActiveCap(12);
+      this.environment.setDetailLevel('low');
+      this.environment.setRainParticleScale(0.3);
+      this.motorcycleModels.setLowQualityLighting(true);
+    } else if (tier === 'medium') {
       this.renderer.shadowMap.enabled = !this.isSoftwareGl;
       this.keyLight.castShadow = !this.isSoftwareGl;
-      this.environment.setRainParticleScale(0.68);
-      this.traffic.setMaxActiveCap(18);
-    } else if (quality === 'ultra') {
+      this.showroomSpot.castShadow = !this.isSoftwareGl;
+      if (!this.isSoftwareGl && this.keyLight.shadow.mapSize.width !== 512) {
+        this.keyLight.shadow.mapSize.set(512, 512);
+        this.keyLight.shadow.map?.dispose();
+        this.keyLight.shadow.map = null;
+      }
+      this.traffic.setShadowsEnabled(!this.isSoftwareGl);
+      this.traffic.setMaxActiveCap(16);
+      this.environment.setDetailLevel('medium');
+      this.environment.setRainParticleScale(0.65);
+      this.motorcycleModels.setLowQualityLighting(false);
+    } else if (tier === 'ultra') {
       this.renderer.shadowMap.enabled = !this.isSoftwareGl;
       this.keyLight.castShadow = !this.isSoftwareGl;
+      this.showroomSpot.castShadow = !this.isSoftwareGl;
       if (!this.isSoftwareGl && this.keyLight.shadow.mapSize.width !== 2048) {
         this.keyLight.shadow.mapSize.set(2048, 2048);
         this.keyLight.shadow.map?.dispose();
         this.keyLight.shadow.map = null;
       }
+      this.traffic.setShadowsEnabled(!this.isSoftwareGl);
+      this.traffic.setMaxActiveCap(26);
+      this.environment.setDetailLevel('ultra');
       this.environment.setRainParticleScale(1.0);
-      this.traffic.setMaxActiveCap(28);
+      this.motorcycleModels.setLowQualityLighting(false);
     } else {
       this.renderer.shadowMap.enabled = !this.isSoftwareGl;
       this.keyLight.castShadow = !this.isSoftwareGl;
+      this.showroomSpot.castShadow = !this.isSoftwareGl;
       if (!this.isSoftwareGl && this.keyLight.shadow.mapSize.width !== 1024) {
         this.keyLight.shadow.mapSize.set(1024, 1024);
         this.keyLight.shadow.map?.dispose();
         this.keyLight.shadow.map = null;
       }
+      this.traffic.setShadowsEnabled(!this.isSoftwareGl);
+      this.traffic.setMaxActiveCap(22);
+      this.environment.setDetailLevel('high');
       this.environment.setRainParticleScale(1.0);
-      this.traffic.setMaxActiveCap(24);
+      this.motorcycleModels.setLowQualityLighting(false);
     }
+
+    this.callbacks.onGraphicsQualityResolved?.(tier);
   }
 
   public setShowroomCameraAngle(angle: ShowroomCameraAngle): void {
@@ -1096,9 +1484,9 @@ export class GameEngine {
       this.showroomCamGoalPos.set(0.45, 1.48, 1.35);
       this.showroomCamGoalTarget.set(0, 0.88, -0.35);
     } else {
-      // 'hero' 3/4 showcase view
-      this.showroomCamGoalPos.set(2.55, 1.25, 2.75);
-      this.showroomCamGoalTarget.set(0, 0.58, 0);
+      // 'hero' front-left 3/4 showcase view framing nose optics, fairing branding, and custom side stand
+      this.showroomCamGoalPos.set(-2.55, 1.18, -2.55);
+      this.showroomCamGoalTarget.set(0, 0.56, 0);
     }
     this.showroomCamLerpTimer = 0.85;
   }
@@ -1151,10 +1539,23 @@ export class GameEngine {
     );
   }
 
+  public triggerFlightToggle(): void {
+    this.input.triggerFlightToggle();
+  }
+
+  public triggerStabiliseFlight(): void {
+    this.input.triggerStabilise();
+  }
+
+  public triggerLandFlight(): void {
+    this.input.triggerLand();
+  }
+
   public applySettings(
     settings: GameSettings,
     upgrades?: BikeUpgradeLevels,
   ): void {
+    this.pausedSettledRendered = false;
     this.environmentId = settings.environmentId ?? this.environmentId;
     this.timeOfDay = settings.timeOfDay ?? this.timeOfDay;
     this.weather = settings.weather ?? this.weather;
@@ -1167,18 +1568,26 @@ export class GameEngine {
     );
     if (
       settings.graphicsQuality &&
-      settings.graphicsQuality !== this.graphicsQuality
+      settings.graphicsQuality !== this.configuredQuality
     ) {
       this.applyGraphicsQuality(settings.graphicsQuality);
     }
+    const wantMonitor = Boolean(settings.showPerformanceMonitor);
+    if (wantMonitor !== this.performanceMonitorEnabled) {
+      this.setPerformanceMonitorEnabled(wantMonitor);
+    }
 
-    const spec = getMotorcycleById(this.activeBikeId);
+    const spec = this.activeSpec;
     if (upgrades) {
       this.physics.configure(spec, upgrades, settings.autoTransmission);
     }
 
     if (this.screen === 'racing') {
-      this.riderModels.setFirstPersonMode(this.cameraMode === 'first-person');
+      const fpAllowed =
+        this.riderActionState === 'RIDING' ||
+        (this.riderActionState === 'ENGINE_STARTING' &&
+          this.actionPhaseElapsed / ACTION_PHASE_DURATIONS.ENGINE_STARTING > 0.72);
+      this.riderModels.setFirstPersonMode(this.cameraMode === 'first-person' && fpAllowed);
     }
 
     if (
@@ -1206,6 +1615,7 @@ export class GameEngine {
     timeOfDay: TimeOfDay,
     weather: WeatherMode,
   ): void {
+    this.pausedSettledRendered = false;
     this.environmentId = envId;
     this.timeOfDay = timeOfDay;
     this.weather = weather;
@@ -1226,7 +1636,9 @@ export class GameEngine {
   public setPaused(paused: boolean): void {
     if (this.screen !== 'racing' || this.isFinished) return;
     this.isPaused = paused;
-    this.audio.setEngineRunning(!paused);
+    this.pausedSettledRendered = false;
+    this.autoScaleWarmupTimer = Math.max(this.autoScaleWarmupTimer, 1.4);
+    this.audio.setEngineRunning(!paused && this.shouldEngineAudioRun());
     this.audio.setMusicPlaying(true, paused ? 'menu' : 'race');
     if (paused) {
       this.audio.setHornActive(false);
@@ -1248,7 +1660,11 @@ export class GameEngine {
     const idx = order.indexOf(this.cameraMode);
     this.cameraMode = order[(idx + 1) % order.length];
     if (this.screen === 'racing') {
-      this.riderModels.setFirstPersonMode(this.cameraMode === 'first-person');
+      const fpAllowed =
+        this.riderActionState === 'RIDING' ||
+        (this.riderActionState === 'ENGINE_STARTING' &&
+          this.actionPhaseElapsed / ACTION_PHASE_DURATIONS.ENGINE_STARTING > 0.72);
+      this.riderModels.setFirstPersonMode(this.cameraMode === 'first-person' && fpAllowed);
     }
     this.callbacks.onCameraModeChanged?.(this.cameraMode);
     return this.cameraMode;
@@ -1257,6 +1673,7 @@ export class GameEngine {
   public finishCurrentRun(missionSucceeded?: boolean): TelemetrySnapshot {
     this.isFinished = true;
     this.isPaused = true;
+    this.pausedSettledRendered = false;
     this.audio.setPoliceSiren(false);
     this.audio.setEngineRunning(false);
     this.audio.setMusicPlaying(true, 'menu');
@@ -1331,25 +1748,34 @@ export class GameEngine {
   }
 
   private startLoop(): void {
-    if (this.disposed || this.renderPaused || this.loopRunning) return;
+    if (this.disposed || this.renderPaused || this.tabHidden || this.loopRunning) return;
     this.loopRunning = true;
 
     const tick = (now?: number) => {
-      if (this.disposed || this.renderPaused) {
+      if (this.disposed || this.renderPaused || this.tabHidden) {
         this.loopRunning = false;
         return;
       }
 
       const currentMs = typeof now === 'number' ? now : performance.now();
-      const dt = Math.min(
-        Math.max((currentMs - this.lastTimestamp) / 1000, 0.001),
-        0.06,
-      );
+      const rawDt = Math.max((currentMs - this.lastTimestamp) / 1000, 0.001);
+      const dt = Math.min(rawDt, 0.06);
       this.lastTimestamp = currentMs;
 
       if (!this.contextLost) {
         this.update(dt);
-        this.renderer.render(this.scene, this.camera);
+        const isStaticPausedRace =
+          this.screen === 'racing' && (this.isPaused || this.isFinished);
+        if (!isStaticPausedRace || !this.pausedSettledRendered) {
+          this.renderer.render(this.scene, this.camera);
+          if (isStaticPausedRace) {
+            this.pausedSettledRendered = true;
+          } else {
+            this.pausedSettledRendered = false;
+          }
+        }
+        this.sampleAutoQuality(rawDt);
+        this.samplePerformanceMonitor(rawDt);
       }
 
       if (this.isSoftwareGl) {
@@ -1364,6 +1790,129 @@ export class GameEngine {
     } else {
       this.frameId = window.requestAnimationFrame(tick);
     }
+  }
+
+  private sampleAutoQuality(rawDt: number): void {
+    if (
+      this.configuredQuality !== 'auto' ||
+      this.isSoftwareGl ||
+      this.screen === 'loading' ||
+      this.isPaused ||
+      this.isFinished ||
+      this.renderPaused
+    ) {
+      return;
+    }
+    if (this.autoScaleWarmupTimer > 0) {
+      this.autoScaleWarmupTimer = Math.max(0, this.autoScaleWarmupTimer - rawDt);
+      return;
+    }
+    if (this.autoScaleCooldownSec > 0) {
+      this.autoScaleCooldownSec = Math.max(0, this.autoScaleCooldownSec - rawDt);
+    }
+
+    this.autoScaleWindowSec += Math.min(rawDt, 0.25);
+    this.autoScaleWindowFrames += 1;
+
+    if (this.autoScaleWindowSec < 1.8) return;
+
+    const avgFps = this.autoScaleWindowFrames / this.autoScaleWindowSec;
+    const winSec = this.autoScaleWindowSec;
+    this.autoScaleWindowSec = 0;
+    this.autoScaleWindowFrames = 0;
+
+    const downThreshold =
+      this.effectiveQuality === 'ultra'
+        ? 44
+        : this.effectiveQuality === 'high'
+          ? 40
+          : this.effectiveQuality === 'medium'
+            ? 32
+            : 0;
+
+    if (downThreshold > 0 && avgFps < downThreshold) {
+      this.autoScaleLowWindows += 1;
+      this.autoScaleHighSec = 0;
+      if (this.autoScaleLowWindows >= 2) {
+        const nextTier: ResolvedGraphicsTier =
+          this.effectiveQuality === 'ultra'
+            ? 'high'
+            : this.effectiveQuality === 'high'
+              ? 'medium'
+              : 'low';
+        this.autoScaleLowWindows = 0;
+        this.autoScaleCooldownSec = 15;
+        this.applyResolvedQualityTier(nextTier);
+      }
+      return;
+    }
+
+    this.autoScaleLowWindows = 0;
+    const maxAutoTier: ResolvedGraphicsTier = this.isLikelyMobileDevice ? 'high' : 'ultra';
+    if (
+      avgFps >= 57 &&
+      this.autoScaleCooldownSec <= 0 &&
+      this.effectiveQuality !== maxAutoTier
+    ) {
+      this.autoScaleHighSec += winSec;
+      if (this.autoScaleHighSec >= 6.0) {
+        const nextTier: ResolvedGraphicsTier =
+          this.effectiveQuality === 'low'
+            ? 'medium'
+            : this.effectiveQuality === 'medium'
+              ? 'high'
+              : 'ultra';
+        this.autoScaleHighSec = 0;
+        this.applyResolvedQualityTier(nextTier);
+      }
+    } else {
+      this.autoScaleHighSec = 0;
+    }
+  }
+
+  private samplePerformanceMonitor(rawDt: number): void {
+    if (!this.performanceMonitorEnabled) return;
+    this.perfMonitorIntervalSec += Math.min(rawDt, 0.5);
+    this.perfMonitorFrames += 1;
+    if (this.perfMonitorIntervalSec >= 0.4) {
+      this.emitPerformanceStatsNow(this.perfMonitorIntervalSec / Math.max(1, this.perfMonitorFrames));
+      this.perfMonitorIntervalSec = 0;
+      this.perfMonitorFrames = 0;
+    }
+  }
+
+  private emitPerformanceStatsNow(avgFrameSec: number): void {
+    const fps = avgFrameSec > 0.0001 ? Math.min(240, Math.round(1 / avgFrameSec)) : 0;
+    this.perfAvgFps = this.perfAvgFps * 0.72 + fps * 0.28;
+
+    let activeObjectCount = 0;
+    this.scene.traverseVisible(() => {
+      activeObjectCount += 1;
+    });
+
+    const perfMem = (
+      performance as unknown as { memory?: { usedJSHeapSize?: number } }
+    ).memory;
+    const approxMemoryMb =
+      typeof perfMem?.usedJSHeapSize === 'number'
+        ? Number((perfMem.usedJSHeapSize / (1024 * 1024)).toFixed(1))
+        : null;
+
+    this.callbacks.onPerformanceStats?.({
+      currentFps: fps,
+      avgFps: Math.round(this.perfAvgFps),
+      frameTimeMs: Number((avgFrameSec * 1000).toFixed(1)),
+      resolutionWidth: this.renderer.domElement.width,
+      resolutionHeight: this.renderer.domElement.height,
+      dpr: Number(this.renderer.getPixelRatio().toFixed(2)),
+      configuredQuality: this.configuredQuality,
+      effectiveQuality: this.effectiveQuality,
+      activeTrafficCount: this.traffic.getActiveCount(),
+      activeObjectCount,
+      drawCalls: this.renderer.info.render.calls,
+      triangles: this.renderer.info.render.triangles,
+      approxMemoryMb,
+    });
   }
 
   private afterDraw(cb: () => void): void {
@@ -1504,7 +2053,24 @@ export class GameEngine {
     }
 
     if (this.screen === 'showroom') {
+      this.menuElapsed += dt;
       this.environment.updateShowroomTurntable(dt);
+      this.motorcycleModels.updateVisualEffects({
+        nitrousActive: false,
+        speedKmh: 0,
+        isDarkOrRain: false,
+        elapsedSec: this.menuElapsed,
+        headlightsOn: true,
+        beamMode: 'low',
+        brakeIntensity: 0,
+        indicatorMode: 'off',
+        indicatorBlinkOn: false,
+        flightActive: false,
+        flightDeploy01: 0,
+        altitudeM: 0,
+        throttle: 0,
+        isShowroom: true,
+      });
       if (this.showroomCamLerpTimer > 0) {
         this.showroomCamLerpTimer = Math.max(0, this.showroomCamLerpTimer - dt);
         this.camera.position.x = THREE.MathUtils.damp(
@@ -1579,6 +2145,24 @@ export class GameEngine {
         return;
       }
 
+      this.hasActiveRidingInput =
+        inputState.throttle >= 0.05 ||
+        inputState.brake >= 0.05 ||
+        Math.abs(inputState.steer) >= 0.05 ||
+        inputState.wheelie ||
+        inputState.nitrous ||
+        inputState.ascend ||
+        inputState.descend ||
+        inputState.flightToggleRequested;
+
+      if (inputState.mountToggleRequested) {
+        if (this.riderActionState === 'RIDING') {
+          this.requestGetOffBike();
+        } else if (this.riderActionState === 'STANDING') {
+          this.requestGetOnBike();
+        }
+      }
+
       // Synchronised amber turn-signal / hazard blink clock (1.45 Hz, 50% duty cycle)
       if (this.indicatorMode !== 'off') {
         const halfPeriodSec = 0.5 / 1.45; // ~0.345s ON, ~0.345s OFF
@@ -1593,19 +2177,42 @@ export class GameEngine {
         this.indicatorBlinkOn = false;
       }
 
+      const spec = this.activeSpec;
+
+      // If rider is parked / dismounting / standing / remounting, run the dedicated locked state machine
+      if (this.riderActionState !== 'RIDING') {
+        this.updateRiderActionSequence(dt, spec);
+        return;
+      }
+
       // Motorcycle Horn (H key or touch horn button)
       if (inputState.horn !== this.hornActive) {
         this.hornActive = inputState.horn;
         this.audio.setHornActive(this.hornActive);
       }
 
-      const spec = getMotorcycleById(this.activeBikeId);
-      const { shiftedUp, shiftedDown } = this.physics.step(dt, inputState);
+      const { shiftedUp, shiftedDown, flightPhaseChangedTo } = this.physics.step(
+        dt,
+        inputState,
+      );
       if (shiftedUp) {
         this.audio.playGearShift(true);
         this.triggerHaptic(8);
       } else if (shiftedDown) {
         this.audio.playGearShift(false);
+      }
+      if (flightPhaseChangedTo === 'taking-off') {
+        this.audio.playFlightCue('takeoff');
+        this.triggerHaptic([12, 16, 18]);
+      } else if (flightPhaseChangedTo === 'stabilizing') {
+        this.audio.playFlightCue('stabilise');
+        this.triggerHaptic(10);
+      } else if (
+        flightPhaseChangedTo === 'landing' ||
+        flightPhaseChangedTo === 'ground'
+      ) {
+        this.audio.playFlightCue('land');
+        this.triggerHaptic(12);
       }
 
       const ps = this.physics.state;
@@ -1655,6 +2262,7 @@ export class GameEngine {
         ps.speedMs,
         ps.lateralPositionM,
         true,
+        ps.altitudeM,
       );
       this.collisionWarning = trafficResult.proximityWarning;
 
@@ -1693,6 +2301,7 @@ export class GameEngine {
           this.topSpeedReachedKmh,
           this.collisionCount,
           this.traffic.getActiveObstacles(),
+          ps.altitudeM,
         );
         this.latestPoliceSnapshot = policeResult.snapshot;
 
@@ -1799,6 +2408,9 @@ export class GameEngine {
         suspensionCompression: ps.suspensionCompression,
         frontSuspensionCompression: ps.frontSuspensionCompression,
         rearSuspensionCompression: ps.rearSuspensionCompression,
+        altitudeM: ps.altitudeM,
+        hoverBobPhase: ps.hoverBobPhase,
+        flightDeploy01: ps.flightDeploy01,
       });
 
       this.motorcycleModels.updateVisualEffects({
@@ -1811,6 +2423,10 @@ export class GameEngine {
         brakeIntensity: ps.brakeIntensity,
         indicatorMode: this.indicatorMode,
         indicatorBlinkOn: this.indicatorBlinkOn,
+        flightActive: ps.flightActive,
+        flightDeploy01: ps.flightDeploy01,
+        altitudeM: ps.altitudeM,
+        throttle: inputState.throttle,
       });
 
       this.riderModels.updatePosture(
@@ -1828,6 +2444,7 @@ export class GameEngine {
         ps.speedKmh,
         ps.lateralPositionM,
         ps.nitrousActive,
+        ps.altitudeM,
       );
 
       this.updateRacingCamera(
@@ -1839,6 +2456,8 @@ export class GameEngine {
         inputState.throttle,
         inputState.brake,
         ps.nitrousActive,
+        ps.altitudeM,
+        ps.flightDeploy01,
       );
 
       this.audio.updateTelemetry(
@@ -1849,6 +2468,8 @@ export class GameEngine {
         ps.nitrousActive,
         ps.brakeIntensity,
         this.weather === 'rain' || this.weather === 'wet',
+        ps.flightDeploy01,
+        ps.altitudeM,
       );
 
       this.telemetryAccumulator += dt;
@@ -1856,6 +2477,341 @@ export class GameEngine {
         this.telemetryAccumulator = 0;
         this.emitTelemetryNow(inputState.throttle, inputState.brake);
       }
+    }
+  }
+
+  private updateRiderActionSequence(
+    dt: number,
+    spec: ReturnType<typeof getMotorcycleById>,
+  ): void {
+    this.sessionTimeSec += dt;
+    this.actionTotalElapsed += dt;
+    this.actionPhaseElapsed += dt;
+
+    if (this.hornActive) {
+      this.hornActive = false;
+      this.audio.setHornActive(false);
+    }
+
+    const ps = this.physics.state;
+    // Keep physics safely locked upright & stationary on the ground during sequence
+    this.physics.step(dt, ZEROED_RIDER_LOCKED_INPUT);
+    ps.speedMs = 0;
+    ps.speedKmh = 0;
+    ps.lateralVelocityMs = 0;
+    ps.frontWheelAngularVelRadS = 0;
+    ps.rearWheelAngularVelRadS = 0;
+    ps.wheelieAngleDeg = 0;
+    ps.isWheelie = false;
+    ps.flightActive = false;
+    ps.flightPhase = 'ground';
+    ps.altitudeM = 0;
+    ps.flightDeploy01 = 0;
+    ps.gear = 1;
+
+    const advancePhase = (nextState: RiderActionState) => {
+      this.riderActionState = nextState;
+      this.actionPhaseElapsed = 0;
+      this.standSoundPlayed = false;
+      this.engineStartCuePlayed = false;
+      this.stepCueStage = 0;
+      this.emitTelemetryNow();
+    };
+
+    const duration = ACTION_PHASE_DURATIONS[this.riderActionState];
+    let progress = duration > 0 ? THREE.MathUtils.clamp(this.actionPhaseElapsed / duration, 0, 1) : 1;
+
+    if (this.riderActionState === 'STOPPING' && progress >= 1) {
+      this.audio.setEngineRunning(false);
+      this.audio.playUiClick('back');
+      advancePhase('PARKING');
+      progress = 0;
+    } else if (this.riderActionState === 'PARKING' && progress >= 1) {
+      advancePhase('SIDE_STAND_DEPLOYING');
+      progress = 0;
+    } else if (this.riderActionState === 'SIDE_STAND_DEPLOYING' && progress >= 1) {
+      advancePhase('DISMOUNTING');
+      progress = 0;
+    } else if (this.riderActionState === 'DISMOUNTING' && progress >= 1) {
+      advancePhase('STANDING');
+      progress = 1;
+    } else if (this.riderActionState === 'APPROACHING_BIKE' && progress >= 1) {
+      advancePhase('MOUNTING');
+      progress = 0;
+    } else if (this.riderActionState === 'MOUNTING' && progress >= 1) {
+      advancePhase('SIDE_STAND_RETRACTING');
+      progress = 0;
+    } else if (this.riderActionState === 'SIDE_STAND_RETRACTING' && progress >= 1) {
+      advancePhase('ENGINE_STARTING');
+      progress = 0;
+    } else if (this.riderActionState === 'ENGINE_STARTING' && progress >= 1) {
+      this.standDeploy01 = 0;
+      this.parkedLeanFactor = 0;
+      this.riderActionState = 'RIDING';
+      this.actionPhaseElapsed = 0;
+      this.riderModels.setFirstPersonMode(this.cameraMode === 'first-person');
+      this.audio.setEngineRunning(true);
+      this.emitTelemetryNow();
+      return;
+    }
+
+    // Recompute progress for the current active phase
+    const curDuration = ACTION_PHASE_DURATIONS[this.riderActionState];
+    progress =
+      curDuration > 0
+        ? THREE.MathUtils.clamp(this.actionPhaseElapsed / curDuration, 0, 1)
+        : 1;
+
+    // Trigger sequence audio & compute bike lean / steer / custom side-stand deployment
+    let bikeLeanDeg = 0;
+    let bikeSteerDeg = 0;
+    let bikePitchDeg = 0;
+    let engineFlareRatio = 0;
+
+    const rig = this.motorcycleModels.getActiveRig();
+    const parkedLeanDeg = rig?.sideStand?.parkedLeanDeg ?? 7.6;
+    const parkedSteerDeg = rig?.sideStand?.parkedSteerDeg ?? 12;
+
+    if (this.riderActionState === 'STOPPING') {
+      const k = 1 - smoothstep01(progress);
+      bikeLeanDeg = this.parkingStartLeanDeg * k;
+      bikeSteerDeg = this.parkingStartSteerDeg * k;
+      bikePitchDeg = this.parkingStartPitchDeg * k;
+      this.standDeploy01 = 0;
+      this.parkedLeanFactor = 0;
+      ps.rpm = spec.idleRpm;
+    } else if (this.riderActionState === 'PARKING') {
+      this.standDeploy01 = 0;
+      this.parkedLeanFactor = 0;
+      this.audio.setEngineRunning(false);
+      ps.rpm = Math.round(spec.idleRpm * Math.max(0, 1 - progress * 1.4));
+    } else if (this.riderActionState === 'SIDE_STAND_DEPLOYING') {
+      // Phase 1 (0.12..0.58): Stand unfolds down cleanly; Phase 2 (0.45..1.0): bike settles onto stand
+      this.standDeploy01 = smoothstep01((progress - 0.12) / 0.46);
+      this.parkedLeanFactor = smoothstep01((progress - 0.45) / 0.55);
+      if (!this.standSoundPlayed && progress >= 0.34) {
+        this.standSoundPlayed = true;
+        this.audio.playSideStandCue(true);
+        this.triggerHaptic(12);
+      }
+      bikeLeanDeg = parkedLeanDeg * this.parkedLeanFactor;
+      bikeSteerDeg = parkedSteerDeg * this.parkedLeanFactor;
+      ps.rpm = 0;
+    } else if (
+      this.riderActionState === 'DISMOUNTING' ||
+      this.riderActionState === 'STANDING' ||
+      this.riderActionState === 'APPROACHING_BIKE' ||
+      this.riderActionState === 'MOUNTING'
+    ) {
+      // Stand remains firmly deployed supporting the bike throughout dismount, idle standing, approach, and leg-over remount
+      this.standDeploy01 = 1;
+      this.parkedLeanFactor = 1;
+      bikeLeanDeg = parkedLeanDeg;
+      bikeSteerDeg = parkedSteerDeg;
+      ps.rpm = 0;
+
+      if (this.riderActionState === 'DISMOUNTING') {
+        if (this.stepCueStage === 0 && progress >= 0.72) {
+          this.stepCueStage = 1;
+          this.audio.playFootstep();
+        } else if (this.stepCueStage === 1 && progress >= 0.90) {
+          this.stepCueStage = 2;
+          this.audio.playFootstep();
+        }
+      } else if (this.riderActionState === 'APPROACHING_BIKE') {
+        if (this.stepCueStage === 0 && progress >= 0.28) {
+          this.stepCueStage = 1;
+          this.audio.playFootstep();
+        } else if (this.stepCueStage === 1 && progress >= 0.66) {
+          this.stepCueStage = 2;
+          this.audio.playFootstep();
+        }
+      }
+    } else if (this.riderActionState === 'SIDE_STAND_RETRACTING') {
+      // Rider is seated with boots on pegs -> bike lifts upright first, then stand snaps cleanly stowed
+      this.parkedLeanFactor = 1 - smoothstep01(progress / 0.75);
+      this.standDeploy01 = 1 - smoothstep01((progress - 0.16) / 0.8);
+      if (!this.standSoundPlayed && progress >= 0.24) {
+        this.standSoundPlayed = true;
+        this.audio.playSideStandCue(false);
+        this.triggerHaptic(10);
+      }
+      bikeLeanDeg = parkedLeanDeg * this.parkedLeanFactor;
+      bikeSteerDeg = parkedSteerDeg * this.parkedLeanFactor;
+      ps.rpm = 0;
+    } else if (this.riderActionState === 'ENGINE_STARTING') {
+      this.standDeploy01 = 0;
+      this.parkedLeanFactor = 0;
+      if (!this.engineStartCuePlayed) {
+        this.engineStartCuePlayed = true;
+        this.audio.playEngineStart();
+        this.triggerHaptic([10, 14, 10]);
+      }
+      if (progress >= 0.42) {
+        const flareT = (progress - 0.42) / 0.58;
+        engineFlareRatio = Math.sin(Math.PI * flareT) * 0.42;
+        ps.rpm = Math.round(spec.idleRpm + 2600 * Math.sin(Math.PI * flareT));
+        this.audio.setEngineRunning(true);
+        this.audio.updateTelemetry(
+          ps.rpm,
+          spec.redlineRpm,
+          engineFlareRatio,
+          0,
+          false,
+          0,
+          this.weather === 'rain' || this.weather === 'wet',
+          0,
+          0,
+        );
+      } else {
+        ps.rpm = Math.round(spec.idleRpm * 0.45 * progress);
+      }
+    }
+
+    ps.leanAngleDeg = bikeLeanDeg;
+    ps.steerAngleDeg = bikeSteerDeg;
+    ps.pitchAngleDeg = bikePitchDeg;
+
+    // Keep highway ambient traffic smoothly avoiding parked bike & standing rider
+    this.environment.updateWeather(dt, 0, ps.lateralPositionM);
+    this.traffic.update(dt, 0, ps.lateralPositionM, true, 0, ps.lateralPositionM);
+    this.collisionWarning = false;
+
+    this.motorcycleModels.applyPhysicsTransform({
+      lateralPositionM: ps.lateralPositionM,
+      leanAngleDeg: bikeLeanDeg,
+      steerAngleDeg: bikeSteerDeg,
+      pitchAngleDeg: bikePitchDeg,
+      wheelSpinRad: ps.wheelSpinRad,
+      frontWheelSpinRad: ps.frontWheelSpinRad,
+      rearWheelSpinRad: ps.rearWheelSpinRad,
+      suspensionCompression: 0,
+      frontSuspensionCompression: 0,
+      rearSuspensionCompression: 0,
+      altitudeM: 0,
+      hoverBobPhase: 0,
+      flightDeploy01: 0,
+      standDeploy01: this.standDeploy01,
+    });
+
+    this.motorcycleModels.updateVisualEffects({
+      nitrousActive: false,
+      speedKmh: 0,
+      isDarkOrRain: this.isDarkOrFogEnvironment(),
+      elapsedSec: this.sessionTimeSec,
+      headlightsOn: this.headlightsOn,
+      beamMode: this.beamMode,
+      brakeIntensity: this.riderActionState === 'STOPPING' ? 0.65 : 0,
+      indicatorMode: this.indicatorMode,
+      indicatorBlinkOn: this.indicatorBlinkOn,
+      flightActive: false,
+      flightDeploy01: 0,
+      altitudeM: 0,
+      throttle: engineFlareRatio,
+    });
+
+    // Always render full articulated rider helmet/torso when out of cockpit or transitioning
+    const fpAllowedNow =
+      this.riderActionState === 'ENGINE_STARTING' && progress > 0.72;
+    this.riderModels.setFirstPersonMode(
+      this.cameraMode === 'first-person' && fpAllowedNow,
+    );
+    this.riderModels.updateActionSequence(
+      this.riderActionState,
+      progress,
+      this.actionTotalElapsed,
+      dt,
+    );
+
+    this.updateMotionEffects(dt, 0, 0, ps.lateralPositionM, false, 0);
+
+    if (
+      this.riderActionState === 'STOPPING' ||
+      this.riderActionState === 'ENGINE_STARTING'
+    ) {
+      this.updateRacingCamera(
+        dt,
+        ps.lateralPositionM,
+        0,
+        bikeLeanDeg,
+        0,
+        0,
+        0,
+        false,
+        0,
+        0,
+      );
+    } else {
+      this.updateDismountCamera(dt, ps.lateralPositionM);
+    }
+
+    this.telemetryAccumulator += dt;
+    if (this.telemetryAccumulator >= 0.05) {
+      this.telemetryAccumulator = 0;
+      this.emitTelemetryNow(engineFlareRatio, 0);
+    }
+  }
+
+  /**
+   * Smooth cinematic front-left 3/4 camera framing the parked bike, custom side stand,
+   * and standing rider while clamping away from left expressway barriers.
+   */
+  private updateDismountCamera(dt: number, lateralX: number): void {
+    const nearLeftBarrier = lateralX < -5.8;
+    const camX = nearLeftBarrier
+      ? Math.max(-8.7, lateralX - 1.35)
+      : lateralX - 2.35;
+    const camZ = nearLeftBarrier ? -2.65 : -2.15;
+    const camY = nearLeftBarrier ? 1.38 : 1.32;
+
+    _camTargetPos.set(camX, camY, camZ);
+    _camTargetLook.set(lateralX - 0.34, 0.88, 0.05);
+
+    this.camera.position.x = THREE.MathUtils.damp(
+      this.camera.position.x,
+      _camTargetPos.x,
+      5.5,
+      dt,
+    );
+    this.camera.position.y = THREE.MathUtils.damp(
+      this.camera.position.y,
+      _camTargetPos.y,
+      5.5,
+      dt,
+    );
+    this.camera.position.z = THREE.MathUtils.damp(
+      this.camera.position.z,
+      _camTargetPos.z,
+      5.5,
+      dt,
+    );
+
+    _currentLook.x = THREE.MathUtils.damp(
+      _currentLook.x,
+      _camTargetLook.x,
+      6.5,
+      dt,
+    );
+    _currentLook.y = THREE.MathUtils.damp(
+      _currentLook.y,
+      _camTargetLook.y,
+      6.5,
+      dt,
+    );
+    _currentLook.z = THREE.MathUtils.damp(
+      _currentLook.z,
+      _camTargetLook.z,
+      6.5,
+      dt,
+    );
+    this.camera.lookAt(_currentLook);
+
+    const aspect = this.camera.aspect || 16 / 9;
+    const targetFov = aspect < 1.55 ? 52 : 48;
+    const nextFov = THREE.MathUtils.damp(this.camera.fov, targetFov, 6, dt);
+    if (Math.abs(nextFov - this.camera.fov) > 0.02) {
+      this.camera.fov = nextFov;
+      this.camera.updateProjectionMatrix();
     }
   }
 
@@ -1876,8 +2832,10 @@ export class GameEngine {
     throttle: number,
     brake: number,
     nitrousActive: boolean,
+    altitudeM = 0,
+    flightDeploy01 = 0,
   ): void {
-    const speedRatio = Math.min(1, speedKmh / 340);
+    const speedRatio = Math.min(1.45, speedKmh / 340);
     const wheelieNorm = THREE.MathUtils.clamp(wheelieAngleDeg / 28, 0, 1);
 
     if (this.cameraShake > 0) {
@@ -1895,15 +2853,15 @@ export class GameEngine {
       // Rider eye / cockpit position looking cleanly over the windscreen and handlebars
       const leanRad = THREE.MathUtils.degToRad(leanAngleDeg);
       const leanOffsetX = -Math.sin(leanRad) * 0.36;
-      const tuckDropY = speedRatio * 0.09;
+      const tuckDropY = Math.min(1, speedRatio) * 0.09;
       _camTargetPos.set(
         lateralX + leanOffsetX + shakeX * 0.35,
-        1.19 - tuckDropY + wheelieNorm * 0.22 + shakeY * 0.35,
+        altitudeM + 1.19 - tuckDropY + wheelieNorm * 0.22 + shakeY * 0.35,
         -0.05,
       );
       _camTargetLook.set(
         lateralX + leanOffsetX * 1.4,
-        0.96 - tuckDropY * 0.4 + wheelieNorm * 0.55,
+        altitudeM * 0.96 + 0.96 - tuckDropY * 0.4 + wheelieNorm * 0.55,
         -26,
       );
       baseFov = 68;
@@ -1914,10 +2872,10 @@ export class GameEngine {
       // Front-facing cinematic view looking back at fairing, glowing LEDs, and rider
       _camTargetPos.set(
         lateralX + shakeX,
-        1.04 + wheelieNorm * 0.18 + shakeY,
+        altitudeM + 1.04 + wheelieNorm * 0.18 + shakeY,
         -3.25 - throttle * 0.18,
       );
-      _camTargetLook.set(lateralX, 0.78 + wheelieNorm * 0.22, 0.45);
+      _camTargetLook.set(lateralX, altitudeM + 0.78 + wheelieNorm * 0.22, 0.45);
       baseFov = 52;
       rollScale = -0.1;
       posDamp = 11;
@@ -1927,36 +2885,40 @@ export class GameEngine {
       const sideOffset = lateralX > 4.2 ? -3.45 : 3.45;
       _camTargetPos.set(
         lateralX + sideOffset + shakeX,
-        1.14 + wheelieNorm * 0.2 + shakeY,
+        altitudeM + 1.14 + wheelieNorm * 0.2 + shakeY,
         0.55 + throttle * 0.15,
       );
-      _camTargetLook.set(lateralX, 0.74 + wheelieNorm * 0.18, -0.35);
+      _camTargetLook.set(lateralX, altitudeM + 0.74 + wheelieNorm * 0.18, -0.35);
       baseFov = 52;
       rollScale = 0.05;
       posDamp = 8.5;
       lookDamp = 11;
     } else {
-      // Third-person 'chase' or 'low-chase'
+      // Third-person 'chase' or 'low-chase' (pull back slightly when airborne wings deploy)
       const isLow = this.cameraMode === 'low-chase';
       const baseY = isLow ? 1.24 : 1.48;
-      const baseZ = isLow ? 3.25 : 3.55;
+      const baseZ = (isLow ? 3.25 : 3.55) + flightDeploy01 * 0.42;
       const lookY = isLow ? 0.5 : 0.48;
       const lookZ = isLow ? -13.0 : -12.0;
       baseFov = isLow ? 60 : 56;
       rollScale = isLow ? 0.2 : 0.14;
 
       const accelOffsetZ =
-        throttle * 0.24 - brake * 0.22 + (nitrousActive ? 0.3 : 0);
+        throttle * 0.24 - brake * 0.22 + (nitrousActive ? 0.34 : 0);
       const wheelieOffsetZ = wheelieNorm * 0.52;
       const wheelieOffsetY = wheelieNorm * 0.2;
       const leanLagX = -THREE.MathUtils.clamp(leanAngleDeg / 55, -1, 1) * 0.28;
 
       _camTargetPos.set(
         lateralX + leanLagX + shakeX,
-        baseY + wheelieOffsetY + shakeY,
+        altitudeM + baseY + wheelieOffsetY + flightDeploy01 * 0.16 + shakeY,
         baseZ + accelOffsetZ + wheelieOffsetZ,
       );
-      _camTargetLook.set(lateralX, lookY + wheelieNorm * 0.34, lookZ);
+      _camTargetLook.set(
+        lateralX,
+        altitudeM * 0.92 + lookY + wheelieNorm * 0.34,
+        lookZ,
+      );
     }
 
     this.camera.position.x = THREE.MathUtils.damp(
@@ -2010,7 +2972,10 @@ export class GameEngine {
           ? Math.min(4.5, (1.55 - aspect) * 10)
           : 0;
     const targetFov =
-      baseFov + aspectFovOffset + speedRatio * 7.5 + (nitrousActive ? 4.2 : 0);
+      baseFov +
+      aspectFovOffset +
+      Math.min(12.5, speedRatio * 7.5) +
+      (nitrousActive ? 4.2 : 0);
     const nextFov = THREE.MathUtils.damp(this.camera.fov, targetFov, 7, dt);
     if (Math.abs(nextFov - this.camera.fov) > 0.02) {
       this.camera.fov = nextFov;
@@ -2067,7 +3032,7 @@ export class GameEngine {
     brake = 0,
     forcedMissionResult?: boolean,
   ): TelemetrySnapshot {
-    const spec = getMotorcycleById(this.activeBikeId);
+    const spec = this.activeSpec;
     const ps = this.physics.state;
     const modeObj = this.computeModeObjectiveOverlay();
     return {
@@ -2107,6 +3072,21 @@ export class GameEngine {
       indicatorMode: this.indicatorMode,
       indicatorBlinkOn: this.indicatorBlinkOn,
       hornActive: this.hornActive,
+      isFlyingBike: Boolean(spec.isFlyingBike),
+      flightActive: ps.flightActive,
+      flightPhase: ps.flightPhase,
+      altitudeM: Number(ps.altitudeM.toFixed(1)),
+      verticalSpeedMs: Number(ps.verticalVelocityMs.toFixed(1)),
+      nosTopSpeedKmh: spec.nosTopSpeedKmh ?? Math.round(spec.topSpeedKmh * 1.12),
+      riderActionState: this.riderActionState,
+      isMountFeatureAllowed: isDismountModeAllowed(this.gameMode),
+      canDismountBike: this.isBikeStableForDismount(),
+      canMountBike:
+        this.screen === 'racing' &&
+        !this.isPaused &&
+        !this.isFinished &&
+        isDismountModeAllowed(this.gameMode) &&
+        this.riderActionState === 'STANDING',
       modeObjectiveText: modeObj.text,
       modeProgressRatio: modeObj.ratio,
       environmentId: this.environmentId,
@@ -2155,6 +3135,7 @@ export class GameEngine {
     this.lastViewportWidth = width;
     this.lastViewportHeight = height;
     this.lastViewportDpr = targetDpr;
+    this.pausedSettledRendered = false;
 
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
@@ -2173,6 +3154,31 @@ export class GameEngine {
     }, 160);
   };
 
+  private handleVisibilityChange = (): void => {
+    if (this.disposed) return;
+    if (document.hidden) {
+      this.tabHidden = true;
+      this.loopRunning = false;
+      window.cancelAnimationFrame(this.frameId);
+      window.clearTimeout(this.frameId);
+      this.frameId = 0;
+      this.input.resetTouch();
+      this.audio.setHornActive(false);
+      this.hornActive = false;
+      if (this.screen === 'racing' && !this.isPaused && !this.isFinished) {
+        this.setPaused(true);
+      }
+    } else {
+      this.tabHidden = false;
+      this.lastTimestamp = performance.now();
+      this.autoScaleWarmupTimer = Math.max(this.autoScaleWarmupTimer, 1.5);
+      this.pausedSettledRendered = false;
+      if (!this.renderPaused && !this.loopRunning) {
+        this.startLoop();
+      }
+    }
+  };
+
   private handleContextLost = (e: Event): void => {
     e.preventDefault();
     this.contextLost = true;
@@ -2181,6 +3187,7 @@ export class GameEngine {
 
   private handleContextRestored = (): void => {
     this.contextLost = false;
+    this.pausedSettledRendered = false;
     this.callbacks.onContextLost?.(false);
   };
 
@@ -2197,6 +3204,7 @@ export class GameEngine {
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('orientationchange', this.handleOrientationResize);
     document.removeEventListener('fullscreenchange', this.handleOrientationResize);
+    document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     window.visualViewport?.removeEventListener('resize', this.handleResize);
     this.renderer.domElement.removeEventListener(
       'webglcontextlost',

@@ -64,6 +64,7 @@ const CLASS_FILTERS: ClassFilter[] = [
   'Streetfighter',
   'Superbike',
   'Hyperbike',
+  'Premium Flying',
 ];
 
 const CAMERA_PRESETS: { id: ShowroomCameraAngle; label: string }[] = [
@@ -196,20 +197,29 @@ export const ShowroomGarage: React.FC<ShowroomGarageProps> = ({
           </button>
 
           <div className="min-w-0">
-            <p className="text-[10px] sm:text-xs text-slate-400 truncate">
-              {bike.manufacturer} · {bike.bikeClass} · {bikeIndex + 1} /{' '}
-              {MOTORCYCLE_DATABASE.length}
+            <div className="flex flex-wrap items-center gap-1.5 text-[10px] sm:text-xs text-slate-400">
+              {bike.isFlyingBike && (
+                <span className="rounded border border-[#38BDF8]/50 bg-[#0B233C]/90 px-1.5 py-0.5 text-[9px] font-bold tracking-wider text-[#7DD3FC] uppercase">
+                  Premium Flying
+                </span>
+              )}
+              <span className="truncate">
+                {bike.manufacturer} · {bike.bikeClass} · {bikeIndex + 1} /{' '}
+                {MOTORCYCLE_DATABASE.length}
+              </span>
               {!isUnlocked && (
-                <span className="ml-2 text-[#F59E0B]">
+                <span className="text-[#F59E0B] truncate">
                   · Active: {equippedBike.model}
                 </span>
               )}
-            </p>
+            </div>
             <h1 className="font-display text-lg sm:text-2xl font-bold tracking-tight text-white truncate">
               {bike.model}
             </h1>
             <p className="mt-0.5 hidden md:block text-xs text-slate-400">
-              Drag to orbit 360° · Scroll to zoom · Press H to toggle controls
+              {bike.isFlyingBike
+                ? `${bike.flightSpecs?.propulsionLabel ?? 'Vector Flight Thrusters'} · ${bike.gearRatios.length}-Speed · ${bike.brakingCategory ?? 'Ultra Disc Brakes'}`
+                : 'Drag to orbit 360° · Scroll to zoom · Press H to toggle controls'}
             </p>
           </div>
         </div>
@@ -345,7 +355,7 @@ export const ShowroomGarage: React.FC<ShowroomGarageProps> = ({
                 ))}
               </div>
 
-              <div className="flex items-center gap-3.5 text-xs text-slate-300 font-mono-tabular">
+              <div className="flex flex-wrap items-center gap-2.5 sm:gap-3.5 text-xs text-slate-300 font-mono-tabular">
                 <span className="hidden md:inline">{bike.engineConfig}</span>
                 <span aria-hidden="true" className="hidden md:inline text-slate-600">
                   ·
@@ -357,14 +367,34 @@ export const ShowroomGarage: React.FC<ShowroomGarageProps> = ({
                 <span>
                   {Math.round(perf.topSpeedKmh * unitFactor)} {unitLabel}
                 </span>
+                {bike.isFlyingBike && (
+                  <>
+                    <span aria-hidden="true" className="text-slate-600">
+                      ·
+                    </span>
+                    <span className="font-semibold text-[#38BDF8]">
+                      NOS {Math.round(perf.nosTopSpeedKmh * unitFactor)} {unitLabel}
+                    </span>
+                    <span aria-hidden="true" className="hidden sm:inline text-slate-600">
+                      ·
+                    </span>
+                    <span className="hidden sm:inline text-amber-300">
+                      1s: {Math.round(bike.accelerationProfile.pickupSpeed1sKmh * unitFactor)} {unitLabel}
+                    </span>
+                  </>
+                )}
                 <span aria-hidden="true" className="text-slate-600">
                   ·
                 </span>
-                <span>{bike.wetWeightKg} kg</span>
+                <span>{bike.gearRatios.length}G</span>
+                <span aria-hidden="true" className="hidden sm:inline text-slate-600">
+                  ·
+                </span>
+                <span className="hidden sm:inline">{bike.wetWeightKg} kg</span>
               </div>
             </div>
 
-            {/* Tab 1: 20-Motorcycle Catalog */}
+            {/* Tab 1: Motorcycle Catalog */}
             {activeTab === 'catalog' && (
               <div className="mt-3">
                 <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
@@ -376,8 +406,12 @@ export const ShowroomGarage: React.FC<ShowroomGarageProps> = ({
                         onClick={() => setClassFilter(cls)}
                         className={`rounded px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
                           classFilter === cls
-                            ? 'bg-[#1F2738] text-white'
-                            : 'text-slate-400 hover:text-slate-200'
+                            ? cls === 'Premium Flying'
+                              ? 'bg-[#0284C7] text-white'
+                              : 'bg-[#1F2738] text-white'
+                            : cls === 'Premium Flying'
+                              ? 'text-[#7DD3FC] hover:bg-[#0B233C] hover:text-white'
+                              : 'text-slate-400 hover:text-slate-200'
                         }`}
                       >
                         {cls}
@@ -395,38 +429,53 @@ export const ShowroomGarage: React.FC<ShowroomGarageProps> = ({
                     const owned = saveData.unlockedBikeIds.includes(item.id);
                     const equipped = saveData.selectedBikeId === item.id;
                     const topDisp = Math.round(item.topSpeedKmh * unitFactor);
+                    const nosDisp = item.nosTopSpeedKmh
+                      ? Math.round(item.nosTopSpeedKmh * unitFactor)
+                      : null;
                     return (
                       <button
                         key={item.id}
                         type="button"
                         onClick={() => onInspectBike(item.id)}
-                        className={`flex w-[156px] shrink-0 flex-col justify-between rounded-md border p-2.5 text-left transition-colors ${
+                        className={`flex w-[166px] shrink-0 flex-col justify-between rounded-md border p-2.5 text-left transition-colors ${
                           selected
                             ? 'border-[#E11D48] bg-[#161B28]'
-                            : 'border-white/8 bg-[#10141F] hover:border-white/22'
+                            : item.isFlyingBike
+                              ? 'border-[#38BDF8]/40 bg-[#0D1628] hover:border-[#38BDF8]/80'
+                              : 'border-white/8 bg-[#10141F] hover:border-white/22'
                         }`}
                       >
                         <div>
                           <div className="flex items-center justify-between gap-1 text-[10px] text-slate-400">
-                            <span className="truncate">{item.bikeClass}</span>
+                            <span
+                              className={`truncate ${
+                                item.isFlyingBike
+                                  ? 'font-semibold text-[#7DD3FC]'
+                                  : ''
+                              }`}
+                            >
+                              {item.isFlyingBike ? 'FLYING · 8G' : item.bikeClass}
+                            </span>
                             {!owned && <Lock className="h-3 w-3 shrink-0" />}
                           </div>
                           <p className="font-display mt-1 text-xs font-semibold text-white truncate">
                             {item.model}
                           </p>
                         </div>
-                        <div className="mt-2 flex items-center justify-between text-[11px] font-mono-tabular">
-                          <span className="text-slate-300">
-                            {topDisp} {unitLabel}
+                        <div className="mt-2 flex items-center justify-between gap-1 text-[11px] font-mono-tabular">
+                          <span className="text-slate-300 truncate">
+                            {nosDisp
+                              ? `${topDisp}/${nosDisp}`
+                              : `${topDisp} ${unitLabel}`}
                           </span>
                           <span
-                            className={
+                            className={`shrink-0 ${
                               equipped
                                 ? 'text-[#F59E0B] font-medium'
                                 : owned
                                   ? 'text-slate-400'
                                   : 'text-slate-300'
-                            }
+                            }`}
                           >
                             {equipped
                               ? 'Equipped'
@@ -720,11 +769,17 @@ export const ShowroomGarage: React.FC<ShowroomGarageProps> = ({
                       ) : null}
                     </div>
                     <div className="rounded bg-[#090D16] px-2 py-1.5">
-                      <div className="text-[9px] uppercase text-slate-400">Top Speed</div>
+                      <div className="text-[9px] uppercase text-slate-400">
+                        {bike.isFlyingBike ? 'Max / NOS' : 'Top Speed'}
+                      </div>
                       <div className="text-xs font-bold text-white">
                         {Math.round(perf.topSpeedKmh * unitFactor)} {unitLabel}
                       </div>
-                      {previewPerf && previewPerf.topSpeedKmh > perf.topSpeedKmh ? (
+                      {bike.isFlyingBike ? (
+                        <div className="text-[10px] font-bold text-[#38BDF8]">
+                          NOS {Math.round(perf.nosTopSpeedKmh * unitFactor)}
+                        </div>
+                      ) : previewPerf && previewPerf.topSpeedKmh > perf.topSpeedKmh ? (
                         <div className="text-[10px] font-bold text-emerald-400">
                           → {Math.round(previewPerf.topSpeedKmh * unitFactor)}
                         </div>
@@ -735,21 +790,32 @@ export const ShowroomGarage: React.FC<ShowroomGarageProps> = ({
                       ) : null}
                     </div>
                     <div className="rounded bg-[#090D16] px-2 py-1.5">
-                      <div className="text-[9px] uppercase text-slate-400">0–100 km/h</div>
-                      <div className="text-xs font-bold text-white">
-                        {perf.zeroToHundredSec.toFixed(2)}s
+                      <div className="text-[9px] uppercase text-slate-400">
+                        1s Pickup
                       </div>
-                      {previewPerf && previewPerf.zeroToHundredSec < perf.zeroToHundredSec ? (
-                        <div className="text-[10px] font-bold text-emerald-400">
-                          → {previewPerf.zeroToHundredSec.toFixed(2)}s
-                        </div>
-                      ) : perf.zeroToHundredSec < stockPerf.zeroToHundredSec ? (
-                        <div className="text-[10px] text-amber-400">
-                          -{(stockPerf.zeroToHundredSec - perf.zeroToHundredSec).toFixed(2)}s
-                        </div>
-                      ) : null}
+                      <div className="text-xs font-bold text-white">
+                        {Math.round(bike.accelerationProfile.pickupSpeed1sKmh * unitFactor)}{' '}
+                        {unitLabel}
+                      </div>
+                      <div className="text-[10px] text-slate-400">
+                        {bike.gearRatios.length}-Gear
+                      </div>
                     </div>
                   </div>
+
+                  {bike.isFlyingBike && (
+                    <div className="rounded border border-[#38BDF8]/30 bg-[#0A1829] px-2.5 py-1.5 text-[10px] text-slate-200">
+                      <div className="flex items-center justify-between gap-2 font-semibold text-[#7DD3FC]">
+                        <span>{bike.flightSpecs?.propulsionLabel}</span>
+                        <span>
+                          {bike.flightSpecs?.minCruiseAltitudeM}–{bike.flightSpecs?.maxAltitudeM}m
+                        </span>
+                      </div>
+                      <div className="mt-0.5 text-[9.5px] text-slate-400">
+                        Brakes: {bike.brakingCategory}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Comparative Stat Bars (Stock / Current / Next Stage Preview) */}
                   <div className="space-y-1.5 pt-1">

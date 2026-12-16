@@ -363,6 +363,48 @@ export const BIKE_HORN_PRESETS: Record<string, BikeHornConfig> = {
     gain: 0.75,
     engineDuckFactor: 0.76,
   },
+  'apex-phantom-x600': {
+    bikeId: 'apex-phantom-x600',
+    profileName: 'Phantom Vector Ion-Resonator',
+    primaryHz: 495,
+    secondaryHz: 624,
+    overtoneHz: 1248,
+    waveformA: 'sawtooth',
+    waveformB: 'triangle',
+    lowpassHz: 3600,
+    presenceHz: 1680,
+    presenceGainDb: 5.8,
+    gain: 0.74,
+    engineDuckFactor: 0.76,
+  },
+  'titan-aero-x800': {
+    bikeId: 'titan-aero-x800',
+    profileName: 'Titan Orbital Dual-Harmonic',
+    primaryHz: 410,
+    secondaryHz: 516,
+    overtoneHz: 1032,
+    waveformA: 'square',
+    waveformB: 'sawtooth',
+    lowpassHz: 3400,
+    presenceHz: 1520,
+    presenceGainDb: 6.0,
+    gain: 0.75,
+    engineDuckFactor: 0.75,
+  },
+  'kestrel-omega-x1000': {
+    bikeId: 'kestrel-omega-x1000',
+    profileName: 'Omega Singularity Chord Horn',
+    primaryHz: 528,
+    secondaryHz: 665,
+    overtoneHz: 1330,
+    waveformA: 'sawtooth',
+    waveformB: 'square',
+    lowpassHz: 3800,
+    presenceHz: 1760,
+    presenceGainDb: 6.2,
+    gain: 0.76,
+    engineDuckFactor: 0.75,
+  },
 };
 
 function computeBikeLightingAudioConfig(spec: MotorcycleSpec): BikeLightingAudioConfig {
@@ -380,26 +422,29 @@ function computeBikeLightingAudioConfig(spec: MotorcycleSpec): BikeLightingAudio
   const lensY = isNaked ? 0.87 : 0.86;
   const lensWidth = isNaked ? 0.24 : 0.31;
 
-  // Class-tuned beam power (Hyperbikes & Superbikes get long-range high-speed beams)
+  // Class-tuned beam power (Premium Flying & Hyperbikes get ultra-long-range optics)
   const classBeamScale =
-    spec.bikeClass === 'Hyperbike'
-      ? 1.18
-      : spec.bikeClass === 'Superbike'
-        ? 1.1
-        : spec.bikeClass === 'Streetfighter'
-          ? 1.04
-          : 1.0;
+    spec.bikeClass === 'Premium Flying'
+      ? 1.35
+      : spec.bikeClass === 'Hyperbike'
+        ? 1.18
+        : spec.bikeClass === 'Superbike'
+          ? 1.1
+          : spec.bikeClass === 'Streetfighter'
+            ? 1.04
+            : 1.0;
 
   const headlight: BikeHeadlightConfig = {
     lensZ,
     lensY,
     lensWidth,
     defaultLensHex:
-      spec.bikeClass === 'Hyperbike'
+      spec.flightSpecs?.energySignatureHex ??
+      (spec.bikeClass === 'Hyperbike'
         ? '#E6F5FF'
         : spec.bikeClass === 'Streetfighter'
           ? '#F8FBFF'
-          : '#F2F8FF',
+          : '#F2F8FF'),
     offLensEmissive: 0.24,
     lowBeam: {
       intensity: 19 * classBeamScale,

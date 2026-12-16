@@ -6,7 +6,10 @@ export type EngineSoundProfile =
   | 'v4'
   | 'vtwin'
   | 'triple'
-  | 'supercharged4';
+  | 'supercharged4'
+  | 'photon-turbine'
+  | 'plasma-v8'
+  | 'quantum-hyperdrive';
 
 export type MusicTrackMode = 'menu' | 'race';
 
@@ -138,6 +141,15 @@ export class AudioEngine {
     } else if (profile === 'supercharged4') {
       this.oscPrimary.type = 'sawtooth';
       this.oscHarmonic.type = 'square';
+    } else if (profile === 'photon-turbine') {
+      this.oscPrimary.type = 'triangle';
+      this.oscHarmonic.type = 'sine';
+    } else if (profile === 'plasma-v8') {
+      this.oscPrimary.type = 'sawtooth';
+      this.oscHarmonic.type = 'triangle';
+    } else if (profile === 'quantum-hyperdrive') {
+      this.oscPrimary.type = 'sine';
+      this.oscHarmonic.type = 'triangle';
     } else {
       this.oscPrimary.type = 'sawtooth';
       this.oscHarmonic.type = 'sawtooth';
@@ -1070,6 +1082,8 @@ export class AudioEngine {
     nitrousActive: boolean,
     brakeIntensity = 0,
     isWet = false,
+    flightDeploy01 = 0,
+    altitudeM = 0,
   ): void {
     if (!this.initialized || !this.ctx || !this.engineActive) return;
     if (
@@ -1095,6 +1109,7 @@ export class AudioEngine {
     let harmonicRatio = 2.0;
     let subRatio = 0.5;
     let whineAmt = 0.0;
+    let isFuturisticProfile = false;
 
     if (this.profile === 'v4') {
       baseFreq = 50 + rpmNorm * 245;
@@ -1112,6 +1127,24 @@ export class AudioEngine {
       baseFreq = 56 + rpmNorm * 278;
       harmonicRatio = 2.02;
       whineAmt = 0.045 + rpmNorm * 0.095;
+    } else if (this.profile === 'photon-turbine') {
+      baseFreq = 72 + rpmNorm * 310;
+      harmonicRatio = 2.5;
+      subRatio = 0.5;
+      whineAmt = 0.075 + rpmNorm * 0.12 + flightDeploy01 * 0.06;
+      isFuturisticProfile = true;
+    } else if (this.profile === 'plasma-v8') {
+      baseFreq = 64 + rpmNorm * 305;
+      harmonicRatio = 1.85;
+      subRatio = 0.5;
+      whineAmt = 0.085 + rpmNorm * 0.13 + flightDeploy01 * 0.065;
+      isFuturisticProfile = true;
+    } else if (this.profile === 'quantum-hyperdrive') {
+      baseFreq = 82 + rpmNorm * 340;
+      harmonicRatio = 3.0;
+      subRatio = 0.5;
+      whineAmt = 0.095 + rpmNorm * 0.14 + flightDeploy01 * 0.075;
+      isFuturisticProfile = true;
     }
 
     const boostMult = nitrousActive ? 1.07 : 1.0;
@@ -1124,13 +1157,20 @@ export class AudioEngine {
     );
     this.oscSub.frequency.setTargetAtTime(baseFreq * subRatio, now, 0.032);
     this.oscWhine.frequency.setTargetAtTime(
-      760 + rpmNorm * 2450 + (nitrousActive ? 440 : 0),
+      760 +
+        rpmNorm * 2450 +
+        (isFuturisticProfile ? 420 + flightDeploy01 * 560 : 0) +
+        (nitrousActive ? 440 : 0),
       now,
       0.03,
     );
 
     const filterCutoff =
-      310 + rpmNorm * 1880 + throttle * 740 + (nitrousActive ? 650 : 0);
+      310 +
+      rpmNorm * 1880 +
+      throttle * 740 +
+      (isFuturisticProfile ? 420 : 0) +
+      (nitrousActive ? 650 : 0);
     this.engineFilter.frequency.setTargetAtTime(filterCutoff, now, 0.04);
     this.whineGain.gain.setTargetAtTime(
       whineAmt + (nitrousActive ? 0.055 : 0),
@@ -1138,16 +1178,18 @@ export class AudioEngine {
       0.05,
     );
 
-    // Velocity-driven wind rush above 70 km/h
-    const windRatio = Math.max(0, Math.min(1, (speedKmh - 65) / 260));
-    this.windFilter.frequency.setTargetAtTime(340 + windRatio * 1250, now, 0.06);
+    // Velocity-driven wind rush above 70 km/h (scaled smoothly for futuristic hyper-speeds)
+    const windDivisor = isFuturisticProfile ? 760 : 260;
+    const windRatio = Math.max(0, Math.min(1, (speedKmh - 65) / windDivisor));
+    this.windFilter.frequency.setTargetAtTime(340 + windRatio * 1450, now, 0.06);
     this.windGain.gain.setTargetAtTime(windRatio * 0.24, now, 0.06);
 
-    // Tire & asphalt surface rolling sound (low dry tire hum, higher wet water-spray hiss)
+    // Tire & asphalt surface rolling sound (fades out cleanly when airborne above ground)
+    const groundContactWeight = Math.max(0, 1 - altitudeM / 0.22);
     if (this.roadFilter && this.roadGain) {
       const rollRatio = Math.max(0, Math.min(1, (speedKmh - 18) / 240));
       const roadFreq = isWet ? 620 + rollRatio * 1350 : 140 + rollRatio * 290;
-      const roadVol = rollRatio * (isWet ? 0.14 : 0.085);
+      const roadVol = rollRatio * (isWet ? 0.14 : 0.085) * groundContactWeight;
       this.roadFilter.frequency.setTargetAtTime(roadFreq, now, 0.07);
       this.roadGain.gain.setTargetAtTime(roadVol, now, 0.07);
     }
@@ -1155,7 +1197,7 @@ export class AudioEngine {
     // Braking disc/tire scrub sound when decelerating above 35 km/h
     const activeBrake =
       brakeIntensity > 0.12 && speedKmh > 35
-        ? brakeIntensity * Math.min(1, speedKmh / 160)
+        ? brakeIntensity * Math.min(1, speedKmh / 160) * (isFuturisticProfile ? 0.85 : 1.0)
         : 0;
     this.brakeFilter.frequency.setTargetAtTime(
       1150 + Math.min(900, speedKmh * 3.2),
@@ -1163,6 +1205,47 @@ export class AudioEngine {
       0.04,
     );
     this.brakeGain.gain.setTargetAtTime(activeBrake * 0.16, now, 0.04);
+  }
+
+  public playFlightCue(kind: 'takeoff' | 'stabilise' | 'land'): void {
+    if (!this.initialized || !this.ctx || !this.sfxGain || this.muted) return;
+    if (this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = kind === 'stabilise' ? 'sine' : 'triangle';
+
+    if (kind === 'takeoff') {
+      osc.frequency.setValueAtTime(260, now);
+      osc.frequency.exponentialRampToValueAtTime(880, now + 0.24);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.18, now + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+      osc.connect(gain);
+      gain.connect(this.sfxGain);
+      osc.start(now);
+      osc.stop(now + 0.3);
+    } else if (kind === 'stabilise') {
+      osc.frequency.setValueAtTime(660, now);
+      osc.frequency.setValueAtTime(880, now + 0.06);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.14, now + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      osc.connect(gain);
+      gain.connect(this.sfxGain);
+      osc.start(now);
+      osc.stop(now + 0.18);
+    } else {
+      osc.frequency.setValueAtTime(620, now);
+      osc.frequency.exponentialRampToValueAtTime(190, now + 0.22);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.16, now + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+      osc.connect(gain);
+      gain.connect(this.sfxGain);
+      osc.start(now);
+      osc.stop(now + 0.27);
+    }
   }
 
   public playGearShift(upshift: boolean): void {
@@ -1220,6 +1303,156 @@ export class AudioEngine {
     gain.connect(this.sfxGain);
     osc.start(now);
     osc.stop(now + 0.32);
+  }
+
+  public playSideStandCue(deployed: boolean): void {
+    if (!this.initialized || !this.ctx || !this.sfxGain || this.muted) return;
+    if (this.ctx.state !== 'running') return;
+    try {
+      const now = this.ctx.currentTime;
+      const clackOsc = this.ctx.createOscillator();
+      const clackGain = this.ctx.createGain();
+      clackOsc.type = 'triangle';
+      clackOsc.frequency.setValueAtTime(deployed ? 440 : 620, now);
+      clackOsc.frequency.exponentialRampToValueAtTime(deployed ? 165 : 290, now + 0.085);
+      clackGain.gain.setValueAtTime(0.001, now);
+      clackGain.gain.linearRampToValueAtTime(0.18, now + 0.008);
+      clackGain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+      clackOsc.connect(clackGain);
+      clackGain.connect(this.sfxGain);
+      clackOsc.start(now);
+      clackOsc.stop(now + 0.12);
+
+      // Secondary spring detent snap
+      const snapOsc = this.ctx.createOscillator();
+      const snapGain = this.ctx.createGain();
+      snapOsc.type = 'sine';
+      snapOsc.frequency.setValueAtTime(deployed ? 920 : 1240, now + 0.035);
+      snapOsc.frequency.exponentialRampToValueAtTime(340, now + 0.095);
+      snapGain.gain.setValueAtTime(0.001, now + 0.035);
+      snapGain.gain.linearRampToValueAtTime(0.09, now + 0.042);
+      snapGain.gain.exponentialRampToValueAtTime(0.001, now + 0.105);
+      snapOsc.connect(snapGain);
+      snapGain.connect(this.sfxGain);
+      snapOsc.start(now + 0.035);
+      snapOsc.stop(now + 0.115);
+    } catch {
+      // Ignore WebAudio scheduling errors
+    }
+  }
+
+  public playFootstep(): void {
+    if (!this.initialized || !this.ctx || !this.sfxGain || this.muted) return;
+    if (this.ctx.state !== 'running') return;
+    try {
+      const now = this.ctx.currentTime;
+      const thudOsc = this.ctx.createOscillator();
+      const thudGain = this.ctx.createGain();
+      thudOsc.type = 'sine';
+      thudOsc.frequency.setValueAtTime(118, now);
+      thudOsc.frequency.exponentialRampToValueAtTime(52, now + 0.065);
+      thudGain.gain.setValueAtTime(0.001, now);
+      thudGain.gain.linearRampToValueAtTime(0.11, now + 0.008);
+      thudGain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+      thudOsc.connect(thudGain);
+      thudGain.connect(this.sfxGain);
+      thudOsc.start(now);
+      thudOsc.stop(now + 0.08);
+
+      if (this.noiseBuffer) {
+        const scuff = this.ctx.createBufferSource();
+        scuff.buffer = this.noiseBuffer;
+        const filt = this.ctx.createBiquadFilter();
+        filt.type = 'bandpass';
+        filt.frequency.value = 680;
+        filt.Q.value = 1.4;
+        const scuffGain = this.ctx.createGain();
+        scuffGain.gain.setValueAtTime(0.001, now);
+        scuffGain.gain.linearRampToValueAtTime(0.055, now + 0.006);
+        scuffGain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
+        scuff.connect(filt);
+        filt.connect(scuffGain);
+        scuffGain.connect(this.sfxGain);
+        scuff.start(now, 0, 0.06);
+      }
+    } catch {
+      // Ignore WebAudio scheduling errors
+    }
+  }
+
+  public playEngineStart(): void {
+    this.ensureStarted();
+    if (!this.initialized || !this.ctx || !this.sfxGain || this.muted) return;
+    if (this.ctx.state !== 'running') return;
+    try {
+      const now = this.ctx.currentTime;
+      const isFuturistic =
+        this.profile === 'photon-turbine' ||
+        this.profile === 'plasma-v8' ||
+        this.profile === 'quantum-hyperdrive';
+
+      if (isFuturistic) {
+        // Futuristic turbine/hyperdrive core ignition sweep
+        const coreOsc = this.ctx.createOscillator();
+        const coreGain = this.ctx.createGain();
+        coreOsc.type = 'sawtooth';
+        coreOsc.frequency.setValueAtTime(140, now);
+        coreOsc.frequency.exponentialRampToValueAtTime(640, now + 0.38);
+        coreOsc.frequency.exponentialRampToValueAtTime(220, now + 0.68);
+        const filt = this.ctx.createBiquadFilter();
+        filt.type = 'lowpass';
+        filt.frequency.setValueAtTime(520, now);
+        filt.frequency.exponentialRampToValueAtTime(2400, now + 0.36);
+        filt.frequency.exponentialRampToValueAtTime(720, now + 0.68);
+        coreGain.gain.setValueAtTime(0.001, now);
+        coreGain.gain.linearRampToValueAtTime(0.16, now + 0.14);
+        coreGain.gain.exponentialRampToValueAtTime(0.001, now + 0.7);
+        coreOsc.connect(filt);
+        filt.connect(coreGain);
+        coreGain.connect(this.sfxGain);
+        coreOsc.start(now);
+        coreOsc.stop(now + 0.72);
+      } else {
+        // Starter motor crank + superbike ignition rev flare
+        const starterOsc = this.ctx.createOscillator();
+        const starterGain = this.ctx.createGain();
+        starterOsc.type = 'triangle';
+        starterOsc.frequency.setValueAtTime(290, now);
+        starterOsc.frequency.linearRampToValueAtTime(340, now + 0.24);
+        starterGain.gain.setValueAtTime(0.001, now);
+        starterGain.gain.linearRampToValueAtTime(0.095, now + 0.04);
+        starterGain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+        starterOsc.connect(starterGain);
+        starterGain.connect(this.sfxGain);
+        starterOsc.start(now);
+        starterOsc.stop(now + 0.3);
+
+        // Ignition bark + flare at t = +0.20s
+        const barkOsc = this.ctx.createOscillator();
+        const barkFilter = this.ctx.createBiquadFilter();
+        const barkGain = this.ctx.createGain();
+        const baseFreq =
+          this.profile === 'vtwin' ? 48 : this.profile === 'v4' ? 58 : 68;
+        barkOsc.type = 'sawtooth';
+        barkOsc.frequency.setValueAtTime(baseFreq * 0.9, now + 0.2);
+        barkOsc.frequency.exponentialRampToValueAtTime(baseFreq * 2.1, now + 0.36);
+        barkOsc.frequency.exponentialRampToValueAtTime(baseFreq * 1.1, now + 0.68);
+        barkFilter.type = 'lowpass';
+        barkFilter.frequency.setValueAtTime(420, now + 0.2);
+        barkFilter.frequency.exponentialRampToValueAtTime(1850, now + 0.36);
+        barkFilter.frequency.exponentialRampToValueAtTime(520, now + 0.68);
+        barkGain.gain.setValueAtTime(0.001, now + 0.2);
+        barkGain.gain.linearRampToValueAtTime(0.22, now + 0.29);
+        barkGain.gain.exponentialRampToValueAtTime(0.001, now + 0.7);
+        barkOsc.connect(barkFilter);
+        barkFilter.connect(barkGain);
+        barkGain.connect(this.sfxGain);
+        barkOsc.start(now + 0.2);
+        barkOsc.stop(now + 0.72);
+      }
+    } catch {
+      // Ignore WebAudio scheduling errors
+    }
   }
 
   public playUiClick(kind: 'select' | 'confirm' | 'back' = 'select'): void {

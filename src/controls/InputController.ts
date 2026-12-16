@@ -7,7 +7,9 @@ export type TouchAction =
   | 'brake'
   | 'nitrous'
   | 'wheelie'
-  | 'horn';
+  | 'horn'
+  | 'ascend'
+  | 'descend';
 
 export class InputController {
   private keys = new Set<string>();
@@ -19,6 +21,8 @@ export class InputController {
     nitrous: false,
     wheelie: false,
     horn: false,
+    ascend: false,
+    descend: false,
   };
 
   private smoothedThrottle = 0;
@@ -34,6 +38,10 @@ export class InputController {
   private pendingIndicatorLeftToggle = false;
   private pendingIndicatorRightToggle = false;
   private pendingHazardToggle = false;
+  private pendingFlightToggle = false;
+  private pendingStabilise = false;
+  private pendingLand = false;
+  private pendingMountToggle = false;
 
   private attached = false;
 
@@ -56,6 +64,7 @@ export class InputController {
       code === 'ArrowLeft' ||
       code === 'ArrowRight' ||
       code === 'ShiftLeft' ||
+      code === 'Space' ||
       (e.shiftKey &&
         (code === 'KeyW' ||
           code === 'KeyA' ||
@@ -78,6 +87,10 @@ export class InputController {
         this.pendingIndicatorRightToggle = true;
       }
       if (code === 'KeyV') this.pendingHazardToggle = true;
+      if (code === 'KeyF') this.pendingFlightToggle = true;
+      if (code === 'KeyT') this.pendingStabilise = true;
+      if (code === 'KeyG') this.pendingLand = true;
+      if (code === 'KeyM') this.pendingMountToggle = true;
       if (code === 'Escape' || code === 'KeyP') this.pendingPause = true;
     }
 
@@ -149,6 +162,22 @@ export class InputController {
     this.pendingHazardToggle = true;
   }
 
+  public triggerFlightToggle(): void {
+    this.pendingFlightToggle = true;
+  }
+
+  public triggerStabilise(): void {
+    this.pendingStabilise = true;
+  }
+
+  public triggerLand(): void {
+    this.pendingLand = true;
+  }
+
+  public triggerMountToggle(): void {
+    this.pendingMountToggle = true;
+  }
+
   public triggerPause(): void {
     this.pendingPause = true;
   }
@@ -166,6 +195,8 @@ export class InputController {
     this.touchActive.nitrous = false;
     this.touchActive.wheelie = false;
     this.touchActive.horn = false;
+    this.touchActive.ascend = false;
+    this.touchActive.descend = false;
   }
 
   public sample(dt: number): ControlInputState {
@@ -201,10 +232,12 @@ export class InputController {
 
     const rawSteer = (steerRight ? 1 : 0) - (steerLeft ? 1 : 0);
 
+    // Brake immediately cancels NOS input; releasing Brake allows Throttle & NOS to resume cleanly.
     const nitrous =
-      this.keys.has('ShiftRight') ||
-      this.keys.has('KeyN') ||
-      this.touchActive.nitrous;
+      rawBrake === 0 &&
+      (this.keys.has('ShiftRight') ||
+        this.keys.has('KeyN') ||
+        this.touchActive.nitrous);
 
     // Strictly preserve Left Shift for wheelie
     const wheelie =
@@ -213,6 +246,11 @@ export class InputController {
       this.touchActive.wheelie;
 
     const horn = this.keys.has('KeyH') || this.touchActive.horn;
+    const ascend = this.keys.has('Space') || this.touchActive.ascend;
+    const descend =
+      this.keys.has('ControlLeft') ||
+      this.keys.has('KeyU') ||
+      this.touchActive.descend;
 
     const throttleRate = rawBrake > 0 ? 28 : 14;
     const rampThrottle = 1 - Math.exp(-throttleRate * safeDt);
@@ -231,6 +269,8 @@ export class InputController {
       nitrous,
       wheelie,
       horn,
+      ascend,
+      descend,
       shiftUpRequested: this.pendingShiftUp,
       shiftDownRequested: this.pendingShiftDown,
       cameraToggleRequested: this.pendingCameraToggle,
@@ -239,6 +279,10 @@ export class InputController {
       indicatorLeftToggleRequested: this.pendingIndicatorLeftToggle,
       indicatorRightToggleRequested: this.pendingIndicatorRightToggle,
       hazardToggleRequested: this.pendingHazardToggle,
+      flightToggleRequested: this.pendingFlightToggle,
+      stabiliseRequested: this.pendingStabilise,
+      landRequested: this.pendingLand,
+      mountToggleRequested: this.pendingMountToggle,
       pauseRequested: this.pendingPause,
     };
 
@@ -250,6 +294,10 @@ export class InputController {
     this.pendingIndicatorLeftToggle = false;
     this.pendingIndicatorRightToggle = false;
     this.pendingHazardToggle = false;
+    this.pendingFlightToggle = false;
+    this.pendingStabilise = false;
+    this.pendingLand = false;
+    this.pendingMountToggle = false;
     this.pendingPause = false;
 
     return snapshot;

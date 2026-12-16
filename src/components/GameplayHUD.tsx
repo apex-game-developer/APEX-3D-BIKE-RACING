@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Camera,
@@ -25,6 +25,11 @@ import {
   Eye,
   Medal,
   Zap,
+  ArrowUp,
+  ArrowDown,
+  ArrowDownToLine,
+  Crosshair,
+  Plane,
 } from 'lucide-react';
 import type { TouchAction } from '../controls/InputController';
 import { getEnvironmentInfo } from '../data/careerDatabase';
@@ -43,16 +48,18 @@ import {
   resolveTrackedHudMission,
 } from '../missions/MissionProgressEngine';
 import { useResponsiveHudLayout } from '../hooks/useResponsiveHudLayout';
-import type {
-  BikeUpgradeLevels,
-  CameraMode,
-  GameMode,
-  GameSettings,
-  LiveMissionNotification,
-  MotorcycleSpec,
-  ProgressionSaveData,
-  RunSummary,
-  TelemetrySnapshot,
+import {
+  isDismountModeAllowed,
+  type BikeUpgradeLevels,
+  type CameraMode,
+  type GameMode,
+  type GameSettings,
+  type LiveMissionNotification,
+  type MotorcycleSpec,
+  type ProgressionSaveData,
+  type RiderActionState,
+  type RunSummary,
+  type TelemetrySnapshot,
 } from '../types/game';
 
 interface GameplayHUDProps {
@@ -77,6 +84,11 @@ interface GameplayHUDProps {
   onToggleHazard: () => void;
   onToggleTouchControls: () => void;
   onTouchAction: (action: TouchAction, active: boolean) => void;
+  onToggleFlight?: () => void;
+  onStabiliseFlight?: () => void;
+  onLandFlight?: () => void;
+  onGetOffBike?: () => void;
+  onGetOnBike?: () => void;
   onRestartRun: () => void;
   onFinishAndSave: () => void;
   onReturnToMenu: () => void;
@@ -88,6 +100,19 @@ interface GameplayHUDProps {
   onClaimDailyReward: (challengeId: string) => void;
 }
 
+const RIDER_ACTION_LABELS: Record<RiderActionState, string> = {
+  RIDING: 'RIDING',
+  STOPPING: 'SETTLING BIKE...',
+  PARKING: 'PARKING...',
+  SIDE_STAND_DEPLOYING: 'DEPLOYING STAND...',
+  DISMOUNTING: 'DISMOUNTING...',
+  STANDING: 'STANDING BESIDE BIKE',
+  APPROACHING_BIKE: 'APPROACHING BIKE...',
+  MOUNTING: 'MOUNTING BIKE...',
+  SIDE_STAND_RETRACTING: 'RETRACTING STAND...',
+  ENGINE_STARTING: 'STARTING ENGINE...',
+};
+
 const EMPTY_PRESSED: Record<TouchAction, boolean> = {
   left: false,
   right: false,
@@ -96,6 +121,8 @@ const EMPTY_PRESSED: Record<TouchAction, boolean> = {
   nitrous: false,
   wheelie: false,
   horn: false,
+  ascend: false,
+  descend: false,
 };
 
 /** Custom crisp motorcycle wheelie stunt icon */
@@ -232,6 +259,11 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
   onToggleHazard,
   onToggleTouchControls,
   onTouchAction,
+  onToggleFlight,
+  onStabiliseFlight,
+  onLandFlight,
+  onGetOffBike,
+  onGetOnBike,
   onRestartRun,
   onFinishAndSave,
   onReturnToMenu,
@@ -247,6 +279,16 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
   const speedDisplay = Math.round(telemetry.speedKmh * unitFactor);
   const perf = getEffectivePerformance(bikeSpec, bikeUpgrades);
   const ratedTopSpeed = Math.round(perf.topSpeedKmh * unitFactor);
+  const flightPhaseLabel =
+    telemetry.flightPhase === 'taking-off'
+      ? 'TAKEOFF'
+      : telemetry.flightPhase === 'flying'
+        ? 'AIRBORNE'
+        : telemetry.flightPhase === 'stabilizing'
+          ? 'STABILISING'
+          : telemetry.flightPhase === 'landing'
+            ? 'LANDING'
+            : 'GROUND';
   const rpmRatio = Math.min(
     1,
     telemetry.rpm / Math.max(1000, telemetry.redlineRpm),
@@ -330,11 +372,13 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
     [onTouchAction],
   );
 
+  const isRiderActionLocked = telemetry.riderActionState !== 'RIDING';
+
   useEffect(() => {
-    if (telemetry.isPaused || runSummary) {
+    if (telemetry.isPaused || runSummary || isRiderActionLocked) {
       releaseAllPointers();
     }
-  }, [telemetry.isPaused, runSummary, releaseAllPointers]);
+  }, [telemetry.isPaused, runSummary, isRiderActionLocked, releaseAllPointers]);
 
   useEffect(() => {
     const handleGlobalReset = () => releaseAllPointers();
@@ -381,9 +425,15 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
 
   const mission = telemetry.activeMission;
   const policeChase = telemetry.policeChase;
-  const trackedHudMission =
-    !mission && !policeChase ? resolveTrackedHudMission(saveData) : null;
-  const claimedMissionSet = new Set(saveData.claimedRacingMissionIds);
+  const hasActiveMissionOrChase = Boolean(mission || policeChase);
+  const trackedHudMission = useMemo(
+    () => (hasActiveMissionOrChase ? null : resolveTrackedHudMission(saveData)),
+    [hasActiveMissionOrChase, saveData],
+  );
+  const claimedMissionSet = useMemo(
+    () => new Set(saveData.claimedRacingMissionIds),
+    [saveData.claimedRacingMissionIds],
+  );
 
   const policeStatusLabel = policeChase
     ? policeChase.status === 'busted-warning'
@@ -1376,7 +1426,12 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-baseline gap-1">
                   <span
-                    style={{ fontSize: layout.speedReadoutFontPx }}
+                    style={{
+                      fontSize:
+                        speedDisplay >= 1000
+                          ? Math.max(15, layout.speedReadoutFontPx - 2)
+                          : layout.speedReadoutFontPx,
+                    }}
                     className="font-display font-bold leading-none text-white tabular-nums"
                   >
                     {speedDisplay}
@@ -1397,7 +1452,7 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
                 </div>
               </div>
               <div
-                style={{ width: layout.speedBarWidth }}
+                style={{ width: Math.max(layout.speedBarWidth, telemetry.isFlyingBike ? 116 : 0) }}
                 className="mt-1 grid grid-cols-12 gap-0.5"
               >
                 {Array.from({ length: compactRpmSegments }).map((_, i) => {
@@ -1414,6 +1469,22 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
                   );
                 })}
               </div>
+              {telemetry.isFlyingBike && (
+                <div className="mt-1 flex items-center justify-between gap-2 border-t border-white/10 pt-0.5 font-mono-tabular text-[8.5px]">
+                  <span
+                    className={
+                      telemetry.flightActive
+                        ? 'font-bold text-[#38BDF8]'
+                        : 'text-slate-400'
+                    }
+                  >
+                    {flightPhaseLabel}
+                  </span>
+                  <span className="font-bold text-white">
+                    ALT {telemetry.altitudeM.toFixed(1)}m
+                  </span>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -1425,40 +1496,198 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
           data-hud-zone="bottom-controls"
           className="relative z-10 flex w-full shrink-0 items-end justify-between pb-0.5"
         >
-          {/* BOTTOM LEFT: Dedicated Steering & Wheelie Cluster (Left, Right, Wheelie ONLY — zero crowding) */}
+          {/* BOTTOM LEFT: Dedicated Steering & Wheelie Cluster (+ Flight Controls ONLY when a Flying Bike is equipped) */}
           <div
             data-hud-zone="left-controls"
-            className="pointer-events-auto flex flex-col items-start touch-control-pad"
+            className={`flex flex-col items-start touch-control-pad transition-opacity duration-200 ${
+              isRiderActionLocked
+                ? 'pointer-events-none opacity-35'
+                : 'pointer-events-auto'
+            }`}
             style={{ gap: layout.leftStackGap }}
           >
-            {/* Dedicated LEFT-SIDE Wheelie Stunt Button (Blue accent -> Amber active) */}
-            <button
-              type="button"
-              data-hud-control="wheelie"
-              {...bindTouch('wheelie')}
-              aria-label="Hold to perform wheelie"
-              aria-pressed={pressedMap.wheelie || telemetry.isWheelie}
-              style={{
-                width: layout.wheelieBtnW,
-                height: layout.wheelieBtnH,
-                borderRadius: layout.borderRadiusLg,
-              }}
-              className={`touch-control-pad flex flex-col items-center justify-center gap-0.5 border transition-transform duration-100 ${
-                pressedMap.wheelie || telemetry.isWheelie
-                  ? 'scale-95 border-[#F59E0B] bg-[#F59E0B]/32 text-[#FDE68A] shadow-[0_0_18px_rgba(245,158,11,0.38)]'
-                  : 'border-[#38BDF8]/65 bg-[#081526]/86 text-[#7DD3FC] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]'
-              }`}
-            >
-              <WheelieStuntIcon
-                style={{ width: layout.iconSizeMd, height: layout.iconSizeMd }}
-              />
-              <span
-                style={{ fontSize: layout.labelFontPx }}
-                className="font-display font-bold tracking-[0.11em] uppercase leading-none whitespace-nowrap"
+            {telemetry.isFlyingBike && (
+              <div
+                data-hud-zone="flight-mode-bar"
+                className="flex items-center"
+                style={{ gap: Math.max(4, layout.leftStackGap - 1) }}
               >
-                WHEELIE
-              </span>
-            </button>
+                <button
+                  type="button"
+                  data-hud-control="flight-toggle"
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onToggleFlight?.();
+                  }}
+                  onContextMenu={(e) => e.preventDefault()}
+                  aria-label="Toggle flight mode"
+                  aria-pressed={telemetry.flightActive}
+                  style={{
+                    height: isTightLandscape ? 28 : 32,
+                    borderRadius: layout.borderRadiusSm,
+                  }}
+                  className={`touch-control-pad flex items-center gap-1 border px-2 font-display text-[9px] sm:text-[10px] font-bold tracking-wider uppercase transition-transform active:scale-95 whitespace-nowrap ${
+                    telemetry.flightActive
+                      ? 'border-[#38BDF8] bg-[#0284C7]/45 text-white shadow-[0_0_14px_rgba(56,189,248,0.45)]'
+                      : 'border-[#38BDF8]/55 bg-[#081526]/88 text-[#7DD3FC]'
+                  }`}
+                >
+                  <Plane className="h-3 w-3 shrink-0" />
+                  <span>{telemetry.flightActive ? 'FLIGHT ON' : 'FLIGHT OFF'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-hud-control="flight-stabilise"
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onStabiliseFlight?.();
+                  }}
+                  onContextMenu={(e) => e.preventDefault()}
+                  aria-label="Stabilise altitude and pitch"
+                  disabled={!telemetry.flightActive}
+                  style={{
+                    height: isTightLandscape ? 28 : 32,
+                    borderRadius: layout.borderRadiusSm,
+                  }}
+                  className={`touch-control-pad flex items-center gap-1 border px-2 font-display text-[9px] sm:text-[10px] font-bold tracking-wider uppercase transition-transform active:scale-95 whitespace-nowrap ${
+                    telemetry.flightPhase === 'stabilizing'
+                      ? 'border-[#10B981] bg-[#10B981]/35 text-[#A7F3D0]'
+                      : telemetry.flightActive
+                        ? 'border-white/25 bg-[#0B1424]/88 text-slate-100'
+                        : 'border-white/10 bg-[#080C15]/60 text-slate-500'
+                  }`}
+                >
+                  <Crosshair className="h-3 w-3 shrink-0" />
+                  <span>STAB</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-hud-control="flight-land"
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onLandFlight?.();
+                  }}
+                  onContextMenu={(e) => e.preventDefault()}
+                  aria-label="Land smoothly on highway"
+                  disabled={!telemetry.flightActive && telemetry.altitudeM <= 0.02}
+                  style={{
+                    height: isTightLandscape ? 28 : 32,
+                    borderRadius: layout.borderRadiusSm,
+                  }}
+                  className={`touch-control-pad flex items-center gap-1 border px-2 font-display text-[9px] sm:text-[10px] font-bold tracking-wider uppercase transition-transform active:scale-95 whitespace-nowrap ${
+                    telemetry.flightPhase === 'landing'
+                      ? 'border-[#F59E0B] bg-[#F59E0B]/35 text-[#FDE68A]'
+                      : telemetry.flightActive || telemetry.altitudeM > 0.02
+                        ? 'border-[#F59E0B]/55 bg-[#1B1306]/86 text-[#FBBF24]'
+                        : 'border-white/10 bg-[#080C15]/60 text-slate-500'
+                  }`}
+                >
+                  <ArrowDownToLine className="h-3 w-3 shrink-0" />
+                  <span>LAND</span>
+                </button>
+              </div>
+            )}
+
+            <div
+              className="flex items-end"
+              style={{ gap: Math.max(4, layout.leftStackGap) }}
+            >
+              {/* Dedicated LEFT-SIDE Wheelie Stunt Button (Blue accent -> Amber active) */}
+              <button
+                type="button"
+                data-hud-control="wheelie"
+                {...bindTouch('wheelie')}
+                aria-label="Hold to perform wheelie"
+                aria-pressed={pressedMap.wheelie || telemetry.isWheelie}
+                style={{
+                  width: layout.wheelieBtnW,
+                  height: layout.wheelieBtnH,
+                  borderRadius: layout.borderRadiusLg,
+                }}
+                className={`touch-control-pad flex flex-col items-center justify-center gap-0.5 border transition-transform duration-100 ${
+                  pressedMap.wheelie || telemetry.isWheelie
+                    ? 'scale-95 border-[#F59E0B] bg-[#F59E0B]/32 text-[#FDE68A] shadow-[0_0_18px_rgba(245,158,11,0.38)]'
+                    : telemetry.flightActive
+                      ? 'border-white/14 bg-[#081526]/58 text-slate-400'
+                      : 'border-[#38BDF8]/65 bg-[#081526]/86 text-[#7DD3FC] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]'
+                }`}
+              >
+                <WheelieStuntIcon
+                  style={{ width: layout.iconSizeMd, height: layout.iconSizeMd }}
+                />
+                <span
+                  style={{ fontSize: layout.labelFontPx }}
+                  className="font-display font-bold tracking-[0.11em] uppercase leading-none whitespace-nowrap"
+                >
+                  WHEELIE
+                </span>
+              </button>
+
+              {telemetry.isFlyingBike && (
+                <>
+                  <button
+                    type="button"
+                    data-hud-control="ascend"
+                    {...bindTouch('ascend')}
+                    aria-label="Hold to ascend"
+                    aria-pressed={pressedMap.ascend}
+                    style={{
+                      width: isTightLandscape ? 50 : 58,
+                      height: layout.wheelieBtnH,
+                      borderRadius: layout.borderRadiusLg,
+                    }}
+                    className={`touch-control-pad flex flex-col items-center justify-center gap-0.5 border transition-transform duration-100 ${
+                      pressedMap.ascend
+                        ? 'scale-95 border-[#38BDF8] bg-[#0EA5E9]/45 text-white shadow-[0_0_16px_rgba(56,189,248,0.45)]'
+                        : 'border-[#38BDF8]/65 bg-[#081A2E]/88 text-[#7DD3FC]'
+                    }`}
+                  >
+                    <ArrowUp
+                      style={{ width: layout.iconSizeSm + 2, height: layout.iconSizeSm + 2 }}
+                    />
+                    <span
+                      style={{ fontSize: Math.max(8, layout.labelFontPx - 1) }}
+                      className="font-display font-bold tracking-wider uppercase leading-none whitespace-nowrap"
+                    >
+                      ASC
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-hud-control="descend"
+                    {...bindTouch('descend')}
+                    aria-label="Hold to descend"
+                    aria-pressed={pressedMap.descend}
+                    style={{
+                      width: isTightLandscape ? 50 : 58,
+                      height: layout.wheelieBtnH,
+                      borderRadius: layout.borderRadiusLg,
+                    }}
+                    className={`touch-control-pad flex flex-col items-center justify-center gap-0.5 border transition-transform duration-100 ${
+                      pressedMap.descend
+                        ? 'scale-95 border-[#8B5CF6] bg-[#7C3AED]/45 text-white shadow-[0_0_16px_rgba(139,92,246,0.45)]'
+                        : 'border-[#8B5CF6]/55 bg-[#120D28]/86 text-[#C4B5FD]'
+                    }`}
+                  >
+                    <ArrowDown
+                      style={{ width: layout.iconSizeSm + 2, height: layout.iconSizeSm + 2 }}
+                    />
+                    <span
+                      style={{ fontSize: Math.max(8, layout.labelFontPx - 1) }}
+                      className="font-display font-bold tracking-wider uppercase leading-none whitespace-nowrap"
+                    >
+                      DESC
+                    </span>
+                  </button>
+                </>
+              )}
+            </div>
 
             {/* Left & Right Steering Paddles */}
             <div className="flex items-center" style={{ gap: layout.steerGap }}>
@@ -1512,7 +1741,11 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
           {/* BOTTOM RIGHT: Organized Performance, Lighting, Indicators & Pedals Cluster */}
           <div
             data-hud-zone="right-controls"
-            className="pointer-events-auto flex flex-col items-end touch-control-pad"
+            className={`flex flex-col items-end touch-control-pad transition-opacity duration-200 ${
+              isRiderActionLocked
+                ? 'pointer-events-none opacity-35'
+                : 'pointer-events-auto'
+            }`}
             style={{ gap: layout.rightStackGap }}
           >
             {/* Group 1: Compact Amber Turn Signals/Hazard + Headlight ON/OFF & High Beam */}
@@ -1840,41 +2073,143 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
           </div>
         </div>
       ) : (
-        /* DESKTOP MODE: Classic Keyboard Hints + Full Digital Superbike Instrument Cluster */
+        /* DESKTOP MODE: Classic Keyboard Hints + Clickable Flight Controls (when flying bike) + Digital Superbike Instrument Cluster */
         <div className="relative z-10 flex items-end justify-between gap-4">
-          <div className="hidden lg:block text-xs text-slate-400">
-            <span>W/S Gas &amp; Brake</span>
-            <span aria-hidden="true" className="mx-2 text-slate-600">
-              ·
-            </span>
-            <span>A/D Steer</span>
-            <span aria-hidden="true" className="mx-2 text-slate-600">
-              ·
-            </span>
-            <span>Left Shift Wheelie</span>
-            <span aria-hidden="true" className="mx-2 text-slate-600">
-              ·
-            </span>
-            <span>N Nitrous</span>
-            <span aria-hidden="true" className="mx-2 text-slate-600">
-              ·
-            </span>
-            <span>H Horn</span>
-            <span aria-hidden="true" className="mx-2 text-slate-600">
-              ·
-            </span>
-            <span>L/B Lights</span>
-            <span aria-hidden="true" className="mx-2 text-slate-600">
-              ·
-            </span>
-            <span>Z/X/V Signals</span>
-            <span aria-hidden="true" className="mx-2 text-slate-600">
-              ·
-            </span>
-            <span>C Camera</span>
+          <div className="flex flex-col items-start gap-2">
+            {telemetry.isFlyingBike && (
+              <div
+                data-hud-zone="desktop-flight-deck"
+                className="pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-xl border border-[#38BDF8]/35 bg-[#08101E]/90 p-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
+              >
+                <button
+                  type="button"
+                  onClick={() => onToggleFlight?.()}
+                  title="Toggle Flight Mode (F)"
+                  className={`flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-display font-bold tracking-wider uppercase transition-colors ${
+                    telemetry.flightActive
+                      ? 'border-[#38BDF8] bg-[#0284C7]/45 text-white'
+                      : 'border-[#38BDF8]/45 bg-[#0B1D33] text-[#7DD3FC] hover:text-white'
+                  }`}
+                >
+                  <Plane className="h-3.5 w-3.5" />
+                  <span>{telemetry.flightActive ? 'Flight On' : 'Flight Off'}</span>
+                </button>
+                <button
+                  type="button"
+                  {...bindTouch('ascend')}
+                  title="Hold to Ascend (Space)"
+                  className={`flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-display font-bold tracking-wider uppercase transition-colors ${
+                    pressedMap.ascend
+                      ? 'border-[#38BDF8] bg-[#0EA5E9]/45 text-white'
+                      : 'border-white/15 bg-[#0E1729] text-slate-200 hover:border-[#38BDF8]/50'
+                  }`}
+                >
+                  <ArrowUp className="h-3.5 w-3.5 text-[#38BDF8]" />
+                  <span>Ascend</span>
+                </button>
+                <button
+                  type="button"
+                  {...bindTouch('descend')}
+                  title="Hold to Descend (Left Ctrl / U)"
+                  className={`flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-display font-bold tracking-wider uppercase transition-colors ${
+                    pressedMap.descend
+                      ? 'border-[#8B5CF6] bg-[#7C3AED]/45 text-white'
+                      : 'border-white/15 bg-[#120F24] text-slate-200 hover:border-[#8B5CF6]/55'
+                  }`}
+                >
+                  <ArrowDown className="h-3.5 w-3.5 text-[#A78BFA]" />
+                  <span>Descend</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onStabiliseFlight?.()}
+                  disabled={!telemetry.flightActive}
+                  title="Stabilise Altitude & Level Craft (T)"
+                  className={`flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-display font-bold tracking-wider uppercase transition-colors ${
+                    telemetry.flightPhase === 'stabilizing'
+                      ? 'border-[#10B981] bg-[#10B981]/30 text-[#A7F3D0]'
+                      : telemetry.flightActive
+                        ? 'border-white/15 bg-[#0E1729] text-slate-200 hover:border-[#10B981]/50'
+                        : 'border-white/8 bg-[#0B101B]/60 text-slate-500'
+                  }`}
+                >
+                  <Crosshair className="h-3.5 w-3.5" />
+                  <span>Stabilise</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onLandFlight?.()}
+                  disabled={!telemetry.flightActive && telemetry.altitudeM <= 0.02}
+                  title="Smoothly Land on Expressway (G)"
+                  className={`flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-display font-bold tracking-wider uppercase transition-colors ${
+                    telemetry.flightPhase === 'landing'
+                      ? 'border-[#F59E0B] bg-[#F59E0B]/30 text-[#FDE68A]'
+                      : telemetry.flightActive || telemetry.altitudeM > 0.02
+                        ? 'border-[#F59E0B]/45 bg-[#1B1306] text-[#FBBF24] hover:border-[#F59E0B]'
+                        : 'border-white/8 bg-[#0B101B]/60 text-slate-500'
+                  }`}
+                >
+                  <ArrowDownToLine className="h-3.5 w-3.5" />
+                  <span>Land</span>
+                </button>
+              </div>
+            )}
+
+            <div className="hidden lg:block text-xs text-slate-400">
+              <span>W/S Gas &amp; Brake</span>
+              <span aria-hidden="true" className="mx-2 text-slate-600">
+                ·
+              </span>
+              <span>A/D Steer</span>
+              <span aria-hidden="true" className="mx-2 text-slate-600">
+                ·
+              </span>
+              <span>Left Shift Wheelie</span>
+              <span aria-hidden="true" className="mx-2 text-slate-600">
+                ·
+              </span>
+              <span>N Nitrous</span>
+              {telemetry.isFlyingBike ? (
+                <>
+                  <span aria-hidden="true" className="mx-2 text-slate-600">
+                    ·
+                  </span>
+                  <span className="text-[#7DD3FC]">
+                    F Flight · Space/Ctrl Alt · T Stab · G Land
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span aria-hidden="true" className="mx-2 text-slate-600">
+                    ·
+                  </span>
+                  <span>H Horn</span>
+                  <span aria-hidden="true" className="mx-2 text-slate-600">
+                    ·
+                  </span>
+                  <span>L/B Lights</span>
+                  <span aria-hidden="true" className="mx-2 text-slate-600">
+                    ·
+                  </span>
+                  <span>Z/X/V Signals</span>
+                </>
+              )}
+              <span aria-hidden="true" className="mx-2 text-slate-600">
+                ·
+              </span>
+              <span>C Camera</span>
+              {isDismountModeAllowed(mode) && telemetry.isMountFeatureAllowed && (
+                <>
+                  <span aria-hidden="true" className="mx-2 text-slate-600">
+                    ·
+                  </span>
+                  <span className="text-[#7DD3FC]">M Get Off/On</span>
+                </>
+              )}
+            </div>
           </div>
 
-          <div className="ml-auto w-[220px] sm:w-[255px] rounded-xl border border-white/14 bg-[#080C15]/90 px-3.5 py-2.5 sm:px-4 sm:py-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]">
+          <div className="ml-auto w-[235px] sm:w-[270px] rounded-xl border border-white/14 bg-[#080C15]/90 px-3.5 py-2.5 sm:px-4 sm:py-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]">
             {telemetry.indicatorMode !== 'off' && (
               <div className="mb-1.5 flex items-center justify-between text-[10px] font-mono-tabular">
                 <span
@@ -1931,22 +2266,28 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
             </div>
 
             <div className="flex items-end justify-between gap-2">
-              <div>
+              <div className="min-w-0">
                 <div className="flex items-baseline gap-1.5">
-                  <span className="font-display text-3xl sm:text-4xl font-bold leading-none text-white tabular-nums">
+                  <span
+                    className={`font-display font-bold leading-none text-white tabular-nums ${
+                      speedDisplay >= 1000
+                        ? 'text-2xl sm:text-3xl'
+                        : 'text-3xl sm:text-4xl'
+                    }`}
+                  >
                     {speedDisplay}
                   </span>
                   <span className="text-[10px] sm:text-[11px] font-medium text-slate-400">
                     {unitLabel}
                   </span>
                 </div>
-                <p className="mt-1 font-mono-tabular text-[10px] sm:text-[11px] text-slate-400">
+                <p className="mt-1 font-mono-tabular text-[10px] sm:text-[11px] text-slate-400 truncate">
                   {telemetry.rpm.toLocaleString()} RPM · Lean{' '}
                   {Math.abs(telemetry.leanAngleDeg).toFixed(0)}°
                 </p>
               </div>
 
-              <div className="text-right">
+              <div className="text-right shrink-0">
                 <span className="block text-[9px] sm:text-[10px] text-slate-400">
                   GEAR
                 </span>
@@ -1955,6 +2296,23 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
                 </span>
               </div>
             </div>
+
+            {telemetry.isFlyingBike && (
+              <div className="mt-1.5 flex items-center justify-between border-t border-white/10 pt-1.5 font-mono-tabular text-[10px]">
+                <span
+                  className={
+                    telemetry.flightActive
+                      ? 'font-bold text-[#38BDF8]'
+                      : 'text-slate-400'
+                  }
+                >
+                  {flightPhaseLabel}
+                </span>
+                <span className="font-bold text-white">
+                  ALT {telemetry.altitudeM.toFixed(1)}m
+                </span>
+              </div>
+            )}
 
             {/* Nitrous Bar */}
             <div className="mt-2 flex items-center gap-2">
@@ -1978,6 +2336,108 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
           </div>
         </div>
       )}
+
+      {/* STRICT MODE-GATED GET OFF BIKE / GET ON BIKE FUTURISTIC ACTION CTA (Free Ride & Endless Highway ONLY) */}
+      <AnimatePresence>
+        {isDismountModeAllowed(mode) &&
+          telemetry.isMountFeatureAllowed &&
+          !telemetry.isPaused &&
+          !runSummary &&
+          (telemetry.canDismountBike ||
+            telemetry.canMountBike ||
+            isRiderActionLocked) && (
+            <motion.div
+              key="mount-action-bar"
+              initial={{ opacity: 0, y: 14, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 10, scale: 0.96 }}
+              transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+              data-hud-zone="rider-mount-cta"
+              style={
+                isTouchHud
+                  ? {
+                      paddingBottom: `max(${Math.max(8, layout.padBottom)}px, env(safe-area-inset-bottom))`,
+                    }
+                  : undefined
+              }
+              className={`pointer-events-none fixed inset-x-0 z-20 flex justify-center px-3 ${
+                isTouchHud
+                  ? 'bottom-0'
+                  : 'bottom-[max(0.75rem,env(safe-area-inset-bottom))] sm:bottom-[max(1.25rem,env(safe-area-inset-bottom))]'
+              }`}
+            >
+              {telemetry.canMountBike ? (
+                <button
+                  type="button"
+                  data-hud-control="get-on-bike"
+                  onPointerDown={(e) => {
+                    if (!isTouchHud) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onGetOnBike?.();
+                  }}
+                  onClick={() => {
+                    if (isTouchHud) return;
+                    onGetOnBike?.();
+                  }}
+                  onContextMenu={(e) => e.preventDefault()}
+                  aria-label="Get on motorcycle"
+                  className="pointer-events-auto flex items-center gap-2 rounded-xl border border-[#10B981]/80 bg-[#061F18]/92 px-3.5 py-2 sm:px-5 sm:py-2.5 text-white shadow-[0_0_24px_rgba(16,185,129,0.35),inset_0_1px_0_rgba(255,255,255,0.18)] transition-transform hover:border-[#34D399] hover:bg-[#082C22]/95 active:scale-95 whitespace-nowrap"
+                >
+                  <span className="h-2 w-2 rounded-full bg-[#34D399] shadow-[0_0_8px_#34D399]" />
+                  <span className="font-display text-[11px] sm:text-xs font-bold tracking-[0.14em] uppercase">
+                    GET ON BIKE
+                  </span>
+                  {!isTouchHud && (
+                    <span className="rounded border border-white/20 bg-white/8 px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-emerald-200">
+                      M
+                    </span>
+                  )}
+                </button>
+              ) : telemetry.canDismountBike ? (
+                <button
+                  type="button"
+                  data-hud-control="get-off-bike"
+                  onPointerDown={(e) => {
+                    if (!isTouchHud) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onGetOffBike?.();
+                  }}
+                  onClick={() => {
+                    if (isTouchHud) return;
+                    onGetOffBike?.();
+                  }}
+                  onContextMenu={(e) => e.preventDefault()}
+                  aria-label="Get off motorcycle"
+                  className="pointer-events-auto flex items-center gap-2 rounded-xl border border-[#38BDF8]/75 bg-[#071526]/92 px-3.5 py-2 sm:px-5 sm:py-2.5 text-white shadow-[0_0_22px_rgba(56,189,248,0.32),inset_0_1px_0_rgba(255,255,255,0.18)] transition-transform hover:border-[#7DD3FC] hover:bg-[#0B203A]/95 active:scale-95 whitespace-nowrap"
+                >
+                  <span className="h-2 w-2 rounded-full bg-[#38BDF8] shadow-[0_0_8px_#38BDF8]" />
+                  <span className="font-display text-[11px] sm:text-xs font-bold tracking-[0.14em] uppercase">
+                    GET OFF BIKE
+                  </span>
+                  {!isTouchHud && (
+                    <span className="rounded border border-white/20 bg-white/8 px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-sky-200">
+                      M
+                    </span>
+                  )}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled
+                  data-hud-control="rider-action-status"
+                  className="pointer-events-auto flex items-center gap-2 rounded-xl border border-[#F59E0B]/45 bg-[#120F0A]/90 px-3.5 py-1.5 sm:px-4 sm:py-2 text-[#FDE68A] opacity-90 whitespace-nowrap"
+                >
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#F59E0B]" />
+                  <span className="font-display text-[10px] sm:text-[11px] font-bold tracking-[0.14em] uppercase">
+                    {RIDER_ACTION_LABELS[telemetry.riderActionState]}
+                  </span>
+                </button>
+              )}
+            </motion.div>
+          )}
+      </AnimatePresence>
 
       {/* Pause Modal (Responsive for short landscape phones and desktop) */}
       {telemetry.isPaused && !runSummary && (

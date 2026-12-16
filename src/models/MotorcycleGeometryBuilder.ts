@@ -16,6 +16,12 @@ import type {
   TankStyle,
   WheelSpokeStyle,
 } from '../types/game';
+import { buildFuturisticFlyingMotorcycle } from './FuturisticBikeBuilder';
+import {
+  attachBikeBrandingAndStand,
+  type SideStandAnimHandle,
+} from './BikeBrandingAndStandBuilder';
+import { buildSculptedTireMesh } from './TireDesignSystem';
 
 export interface LoftStation {
   z: number;
@@ -302,7 +308,7 @@ export interface MotorcycleMaterialSet {
 let cachedContactShadowTex: THREE.CanvasTexture | null = null;
 let cachedLightHaloTex: THREE.CanvasTexture | null = null;
 
-function getSoftLightHaloTexture(): THREE.CanvasTexture {
+export function getSoftLightHaloTexture(): THREE.CanvasTexture {
   if (cachedLightHaloTex) return cachedLightHaloTex;
   const canvas = document.createElement('canvas');
   canvas.width = 64;
@@ -588,30 +594,38 @@ export function buildWheelAssembly(params: {
   spokeStyle: WheelSpokeStyle;
   isFront: boolean;
   mats: MotorcycleMaterialSet;
+  bikeId?: string;
+  livery?: BikeLivery;
+  customization?: BikeCustomization;
 }): THREE.Group {
-  const { outerRadius, tireWidth, spokeStyle, isFront, mats } = params;
+  const {
+    outerRadius,
+    tireWidth,
+    spokeStyle,
+    isFront,
+    mats,
+    bikeId,
+    livery,
+    customization,
+  } = params;
   const wheelGroup = new THREE.Group();
   wheelGroup.name = isFront ? 'FrontWheelAssembly' : 'RearWheelAssembly';
 
   const rimRadius = outerRadius * 0.69;
   const halfW = tireWidth * 0.5;
-  const sidewallH = outerRadius - rimRadius;
 
-  // 1. Curved radial sport-tire profile via LatheGeometry
-  const tirePts: THREE.Vector2[] = [];
-  const profileSteps = 16;
-  for (let i = 0; i <= profileSteps; i += 1) {
-    const t = i / profileSteps;
-    const angle = (t - 0.5) * Math.PI;
-    const y = Math.sin(angle) * halfW;
-    const crownCurve = Math.cos(angle);
-    const r =
-      rimRadius - 0.008 + Math.pow(crownCurve, 0.72) * (sidewallH + 0.008);
-    tirePts.push(new THREE.Vector2(r, y));
-  }
-  const tireGeo = new THREE.LatheGeometry(tirePts, 36);
-  tireGeo.rotateZ(Math.PI / 2);
-  const tireMesh = new THREE.Mesh(tireGeo, mats.tireRubber);
+  // 1. 3D Sculpted & PBR-textured per-motorcycle radial sport-tire
+  const sculptedTire = buildSculptedTireMesh({
+    outerRadius,
+    rimRadius,
+    tireWidth,
+    isFront,
+    bikeId,
+    livery,
+    customization,
+  });
+  const tireMesh = new THREE.Mesh(sculptedTire.geometry, sculptedTire.material);
+  tireMesh.name = isFront ? 'FrontSculptedTire' : 'RearSculptedTire';
   tireMesh.castShadow = true;
   tireMesh.receiveShadow = true;
   wheelGroup.add(tireMesh);
@@ -1517,7 +1531,7 @@ interface TailBuildResult {
   rearRightGlow: THREE.Mesh;
 }
 
-function buildIndicatorPod(params: {
+export function buildIndicatorPod(params: {
   side: -1 | 1;
   isRear: boolean;
   ledMat: THREE.MeshStandardMaterial;
@@ -2226,6 +2240,30 @@ export interface MotorcycleKinematicsMetrics {
   forkLength: number;
 }
 
+export interface FlightPodHandle {
+  group: THREE.Group;
+  retractedPos: [number, number, number];
+  deployedPos: [number, number, number];
+  retractedRot: [number, number, number];
+  deployedRot: [number, number, number];
+  retractedScale?: [number, number, number];
+  deployedScale?: [number, number, number];
+}
+
+export interface FlightBikeAnimHandles {
+  pods: FlightPodHandle[];
+  thrusterCones: THREE.Mesh[];
+  thrusterMats: THREE.MeshBasicMaterial[];
+  emissivePanelMats: THREE.MeshStandardMaterial[];
+  wheelGlowMats: THREE.MeshStandardMaterial[];
+  nosGlowMats?: THREE.MeshStandardMaterial[];
+  drlMats?: THREE.MeshStandardMaterial[];
+  brakeRotorGlowMats?: THREE.MeshStandardMaterial[];
+  brakeCaliperGlowMats?: THREE.MeshStandardMaterial[];
+  brakePulseMeshes?: THREE.Mesh[];
+  shadowMesh: THREE.Mesh;
+}
+
 export interface BuiltMotorcycleParts {
   root: THREE.Group;
   leanPivot: THREE.Group;
@@ -2252,6 +2290,10 @@ export interface BuiltMotorcycleParts {
   indicatorRightGlows: THREE.Mesh[];
   nitroFlameGroup: THREE.Group;
   underglowMesh: THREE.Mesh;
+  shadowMesh?: THREE.Mesh;
+  flightAnimHandles?: FlightBikeAnimHandles;
+  sideStand?: SideStandAnimHandle;
+  brandingGroup?: THREE.Group;
   materials: MotorcycleMaterialSet;
   kinematics: MotorcycleKinematicsMetrics;
   lightingAudioConfig: BikeLightingAudioConfig;
@@ -2269,6 +2311,23 @@ export function buildDetailedMotorcycle(
   mode: 'showroom' | 'racing',
   customization?: BikeCustomization,
 ): BuiltMotorcycleParts {
+  if (spec.isFlyingBike) {
+    const flyingParts = buildFuturisticFlyingMotorcycle(
+      spec,
+      livery,
+      mode,
+      customization,
+    );
+    const attached = attachBikeBrandingAndStand(
+      flyingParts,
+      spec,
+      livery,
+      customization,
+    );
+    flyingParts.sideStand = attached.sideStand;
+    flyingParts.brandingGroup = attached.brandingGroup;
+    return flyingParts;
+  }
   const design = spec.design;
   const mats = createMotorcycleMaterials(livery, design, customization);
   const effectiveSpokeStyle = customization?.rimStyle ?? design.wheels;
@@ -2328,6 +2387,9 @@ export function buildDetailedMotorcycle(
     spokeStyle: effectiveSpokeStyle,
     isFront: false,
     mats,
+    bikeId: spec.id,
+    livery,
+    customization,
   });
   rearWheelSpin.position.set(0, rearRadius, rearZ);
   leanPivot.add(rearWheelSpin);
@@ -2432,6 +2494,9 @@ export function buildDetailedMotorcycle(
     spokeStyle: effectiveSpokeStyle,
     isFront: true,
     mats,
+    bikeId: spec.id,
+    livery,
+    customization,
   });
   frontWheelMount.add(frontWheelSpin);
 
@@ -2697,7 +2762,7 @@ export function buildDetailedMotorcycle(
     forkLength,
   };
 
-  return {
+  const standardParts: BuiltMotorcycleParts = {
     root,
     leanPivot,
     wheeliePivot,
@@ -2723,8 +2788,19 @@ export function buildDetailedMotorcycle(
     indicatorRightGlows,
     nitroFlameGroup,
     underglowMesh,
+    shadowMesh,
     materials: mats,
     kinematics,
     lightingAudioConfig,
   };
+
+  const attached = attachBikeBrandingAndStand(
+    standardParts,
+    spec,
+    livery,
+    customization,
+  );
+  standardParts.sideStand = attached.sideStand;
+  standardParts.brandingGroup = attached.brandingGroup;
+  return standardParts;
 }

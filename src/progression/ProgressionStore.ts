@@ -87,10 +87,16 @@ function migrateWeather(raw: unknown): WeatherMode {
 }
 
 function migrateGraphicsQuality(raw: unknown): GraphicsQuality {
-  if (raw === 'low' || raw === 'medium' || raw === 'high' || raw === 'ultra') {
+  if (
+    raw === 'auto' ||
+    raw === 'low' ||
+    raw === 'medium' ||
+    raw === 'high' ||
+    raw === 'ultra'
+  ) {
     return raw;
   }
-  return 'high';
+  return 'auto';
 }
 
 function migrateBikeUpgrades(raw: unknown): BikeUpgradeLevels {
@@ -191,12 +197,13 @@ export function createDefaultSaveData(): ProgressionSaveData {
       timeOfDay: 'sunset',
       weather: 'clear',
       cameraMode: 'chase',
-      graphicsQuality: 'high',
+      graphicsQuality: 'auto',
       controlSensitivity: 1.0,
       hudVisible: true,
       vibrationEnabled: true,
       showTouchControls: false,
       autoTransmission: true,
+      showPerformanceMonitor: false,
     },
   };
 }
@@ -436,6 +443,10 @@ export class ProgressionStore {
           environmentId: migrateEnvironment(parsedSettings.environmentId),
           cameraMode: migrateCamera(parsedSettings.cameraMode),
           graphicsQuality: migrateGraphicsQuality(parsedSettings.graphicsQuality),
+          showPerformanceMonitor:
+            typeof parsedSettings.showPerformanceMonitor === 'boolean'
+              ? parsedSettings.showPerformanceMonitor
+              : false,
           hornVolume:
             typeof parsedSettings.hornVolume === 'number'
               ? Math.max(0, Math.min(1, parsedSettings.hornVolume))

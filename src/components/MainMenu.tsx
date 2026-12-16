@@ -137,6 +137,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   const unitFactor = saveData.settings.units === 'mph' ? 0.621371 : 1;
   const unitLabel = saveData.settings.units === 'mph' ? 'mph' : 'km/h';
   const topSpeedDisplay = Math.round(perf.topSpeedKmh * unitFactor);
+  const nosTopSpeedDisplay = Math.round(perf.nosTopSpeedKmh * unitFactor);
 
   const activeModeMeta: GameModeMeta = useMemo(
     () => getGameModeMeta(selectedMode),
@@ -418,6 +419,11 @@ export const MainMenu: React.FC<MainMenuProps> = ({
         >
           {/* Equipped Superbike Telemetry Row (cleanly separated from top header) */}
           <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10px] font-semibold tracking-[0.12em] text-[#38BDF8] uppercase sm:text-xs">
+            {activeBike.isFlyingBike && (
+              <span className="rounded border border-[#38BDF8]/50 bg-[#0A2033]/90 px-1.5 py-0.5 text-[9px] font-bold tracking-wider text-[#7DD3FC]">
+                FLYING
+              </span>
+            )}
             <span className="truncate max-w-[140px] sm:max-w-none">{activeBike.model}</span>
             <span aria-hidden="true" className="text-slate-500">·</span>
             <span className="font-mono-tabular text-slate-200 whitespace-nowrap">
@@ -426,6 +432,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
             <span aria-hidden="true" className="text-slate-500">·</span>
             <span className="font-mono-tabular text-slate-200 whitespace-nowrap">
               {topSpeedDisplay} {unitLabel}
+              {activeBike.isFlyingBike ? ` / ${nosTopSpeedDisplay} NOS` : ''}
             </span>
           </div>
 

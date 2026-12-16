@@ -229,7 +229,7 @@ export class PolicePursuitSystem {
     unit: PoliceUnitState,
     approach: 'ahead' | 'rear',
     playerSpeedMs: number,
-    obstacles: TrafficObstacle[],
+    obstacles: readonly TrafficObstacle[],
   ): void {
     const baseZ =
       approach === 'ahead'
@@ -284,7 +284,7 @@ export class PolicePursuitSystem {
     z: number,
     lengthM: number,
     ignoreUnitId: number,
-    obstacles: TrafficObstacle[],
+    obstacles: readonly TrafficObstacle[],
   ): boolean {
     // Hard buffer around player motorcycle
     if (Math.abs(z) < 44) return false;
@@ -312,7 +312,7 @@ export class PolicePursuitSystem {
   private computeTargetLaneIndex(
     unit: PoliceUnitState,
     playerLateralX: number,
-    obstacles: TrafficObstacle[],
+    obstacles: readonly TrafficObstacle[],
   ): number {
     // Determine nearest highway lane to player
     let playerLane = 0;
@@ -445,7 +445,8 @@ export class PolicePursuitSystem {
     distanceKm: number,
     topSpeedReachedKmh: number,
     externalCollisions: number,
-    obstacles: TrafficObstacle[],
+    obstacles: readonly TrafficObstacle[],
+    playerAltitudeM = 0,
   ): PolicePursuitUpdateResult {
     const safeDt = Math.min(Math.max(dt, 0.001), 0.05);
     const challenge = this.activeChallenge;
@@ -654,8 +655,10 @@ export class PolicePursuitSystem {
         closestDist = dist;
       }
 
+      const flyingClearOfCruiser = playerAltitudeM >= 1.65;
+
       // Check close boxing for busted mechanic
-      if (Math.abs(unit.z) < 9.5 && absDx < 4.2) {
+      if (!flyingClearOfCruiser && Math.abs(unit.z) < 9.5 && absDx < 4.2) {
         unitBoxedClose = true;
       }
 
@@ -664,6 +667,7 @@ export class PolicePursuitSystem {
       const hitHalfLength = unit.built.lengthM * 0.5 + 0.95;
 
       if (
+        !flyingClearOfCruiser &&
         unit.collisionCooldown === 0 &&
         absDx < hitHalfWidth &&
         Math.abs(unit.z) < hitHalfLength
