@@ -857,7 +857,7 @@ export function getBikeBrandingAndStandProfile(
 // HIGH-DPI PROCEDURAL FACTORY WORDMARK / DECAL TEXTURE GENERATOR
 // ---------------------------------------------------------------------------
 
-const MAX_BRAND_DECAL_CACHE = 24;
+const MAX_BRAND_DECAL_CACHE = 80;
 const brandDecalCache = new Map<
   string,
   { map: THREE.CanvasTexture; emissiveMap: THREE.CanvasTexture | null }
@@ -881,19 +881,23 @@ function createBrandDecalTexture(params: {
 
   const width = variant === 'primary-fairing' ? 1024 : 512;
   const height = variant === 'primary-fairing' ? 224 : 160;
+  const outW = width >> 1;
+  const outH = height >> 1;
 
   const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
+  canvas.width = outW;
+  canvas.height = outH;
   const ctx = canvas.getContext('2d');
+  if (ctx) ctx.scale(0.5, 0.5);
 
   const isLuxuryGlowing = profile.emissiveIntensity > 0.35;
   const emissiveCanvas = isLuxuryGlowing ? document.createElement('canvas') : null;
   if (emissiveCanvas) {
-    emissiveCanvas.width = width;
-    emissiveCanvas.height = height;
+    emissiveCanvas.width = outW;
+    emissiveCanvas.height = outH;
   }
   const eCtx = emissiveCanvas?.getContext('2d') ?? null;
+  if (eCtx) eCtx.scale(0.5, 0.5);
 
   if (ctx) {
     ctx.clearRect(0, 0, width, height);
@@ -1079,7 +1083,7 @@ function createBrandDecalTexture(params: {
 
   const map = new THREE.CanvasTexture(canvas);
   map.colorSpace = THREE.SRGBColorSpace;
-  map.anisotropy = 8;
+  map.anisotropy = 4;
   map.userData.__cachedSharedTex = true;
   map.needsUpdate = true;
 
@@ -1087,7 +1091,7 @@ function createBrandDecalTexture(params: {
   if (emissiveCanvas) {
     emissiveMap = new THREE.CanvasTexture(emissiveCanvas);
     emissiveMap.colorSpace = THREE.SRGBColorSpace;
-    emissiveMap.anisotropy = 8;
+    emissiveMap.anisotropy = 4;
     emissiveMap.userData.__cachedSharedTex = true;
     emissiveMap.needsUpdate = true;
   }

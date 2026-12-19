@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
+import { AuthScreen, type MergeConflictState } from './components/AuthScreen';
 import { CareerHub } from './components/CareerHub';
 import { GameModeSelector } from './components/GameModeSelector';
+import { GarageHQ } from './components/GarageHQ';
 import { GameplayHUD } from './components/GameplayHUD';
 import { LoadingScreen } from './components/LoadingScreen';
 import { MainMenu } from './components/MainMenu';
@@ -18,14 +26,27 @@ import { getEnvironmentInfo } from './data/careerDatabase';
 import { getMotorcycleById } from './data/motorcycleDatabase';
 import { GameEngine } from './engine/GameEngine';
 import {
+  createPlayerCloudProfile,
+  loadPlayerCloudSave,
+  mergeProgressionSaves,
+  recordAccountLogin,
+  savePlayerCloudSave,
+} from './firebase/cloudSave';
+import { auth, googleProvider } from './firebase/firebase';
+import {
   tryLockLandscapeOrientation,
   useViewportOrientation,
 } from './hooks/useViewportOrientation';
 import { ALL_ACHIEVEMENTS } from './missions/MissionProgressEngine';
 import {
   ProgressionStore,
+  createDefaultSaveData,
   xpForNextLevel,
 } from './progression/ProgressionStore';
+import {
+  syncAIEDailyProgress,
+  type AIEClaimResponseDTO,
+} from './services/aieClient';
 import type {
   AppScreen,
   BikeCustomization,
@@ -185,6 +206,20 @@ export default function App() {
   const [resolvedGraphicsTier, setResolvedGraphicsTier] =
     useState<ResolvedGraphicsTier>('high');
 
+  // Firebase Auth & Cloud Save state
+  const [authReady, setAuthReady] = useState(false);
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [mergeConflict, setMergeConflict] = useState<MergeConflictState | null>(null);
+  const cloudSyncUidRef = useRef<string | null>(null);
+  const cloudSaveTimerRef = useRef<number | null>(null);
+  const authUserRef = useRef<User | null>(null);
+  const screenRef = useRef<AppScreen>(screen);
+  const explicitSignInInFlightRef = useRef(false);
+  screenRef.current = screen;
+  authUserRef.current = authUser;
+
   const viewport = useViewportOrientation();
   const autoPausedByPortraitRef = useRef(false);
   // Mandatory Landscape-Only Orientation across the entire game (including Startup Intro, Menu, Garage, Modes, Settings, Racing)
@@ -201,13 +236,309 @@ export default function App() {
     }, 4200);
   }, []);
 
-  // Subscribe to persistent progression updates
+  const syncEngineToActiveSave = useCallback((nextSave: ProgressionSaveData) => {
+    setInspectedBikeId(nextSave.selectedBikeId);
+    setCameraMode(nextSave.settings.cameraMode);
+    const engine = engineRef.current;
+    if (!engine) return;
+    const bike = getMotorcycleById(nextSave.selectedBikeId);
+    const liveryId = nextSave.selectedLiveries[bike.id] ?? bike.liveries[0].id;
+    const upgrades = nextSave.upgrades[bike.id];
+    const customization = nextSave.customizations[bike.id];
+    engine.applySettings(nextSave.settings, upgrades);
+    engine.setScreen('menu', {
+      bikeId: bike.id,
+      liveryId,
+      customization,
+      upgrades,
+      autoTransmission: nextSave.settings.autoTransmission,
+      environmentId: nextSave.settings.environmentId,
+      timeOfDay: nextSave.settings.timeOfDay,
+      weather: nextSave.settings.weather,
+      deferMusic: screenRef.current === 'loading',
+    });
+  }, []);
+
+  const formatAuthError = useCallback((error: unknown): string => {
+    const code = (error as { code?: string } | null)?.code ?? '';
+    const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      return 'Sign-in cancelled. Click Continue with Google whenever you are ready.';
+    }
+    if (code === 'auth/popup-blocked') {
+      return 'Popup blocked by browser. Please allow popups for this site and try again.';
+    }
+    if (code === 'auth/unauthorized-domain') {
+      return `Domain "${host}" is not authorized in Firebase Auth yet. Add it under Firebase Console → Authentication → Settings → Authorized domains.`;
+    }
+    if (code === 'auth/network-request-failed') {
+      return 'Network error while reaching Google Authentication. Check your connection and retry.';
+    }
+    if (code === 'auth/operation-not-allowed') {
+      return 'Google Sign-In provider is disabled in Firebase Console. Enable Google under Authentication → Sign-in method.';
+    }
+    return error instanceof Error ? error.message : 'Unable to sign in with Google right now.';
+  }, []);
+
+  const scheduleCloudSave = useCallback((nextSave: ProgressionSaveData) => {
+    const activeUid = cloudSyncUidRef.current;
+    if (!activeUid || !auth.currentUser || auth.currentUser.uid !== activeUid) return;
+    if (cloudSaveTimerRef.current !== null) {
+      window.clearTimeout(cloudSaveTimerRef.current);
+    }
+    // Debounce cloud writes (>= 1.5s) to stay well within Firestore free-tier daily write quotas
+    cloudSaveTimerRef.current = window.setTimeout(() => {
+      cloudSaveTimerRef.current = null;
+      void savePlayerCloudSave(activeUid, nextSave).catch(() => {
+        // Error context already logged by handleFirestoreError
+      });
+    }, 1500);
+  }, []);
+
+  // Hydrate an authenticated Google player's cloud save safely (handling guest-to-Google link/merge)
+  const hydrateAuthenticatedUser = useCallback(
+    async (user: User, isInteractiveLogin: boolean, enterMenuAfter = true) => {
+      const store = storeRef.current!;
+      setAuthBusy(true);
+      setAuthError(null);
+      try {
+        const guestSaveBeforeLogin = isInteractiveLogin
+          ? store.readGuestSaveIfAny()
+          : null;
+        const guestHasProgress = Boolean(
+          guestSaveBeforeLogin && store.hasMeaningfulProgress(guestSaveBeforeLogin),
+        );
+
+        const cloudState = await loadPlayerCloudSave(user.uid);
+
+        if (!cloudState.exists || !cloudState.saveData) {
+          // New Google player: carry over guest progress if linking from Guest, else start clean
+          const freshSave =
+            guestHasProgress && guestSaveBeforeLogin
+              ? {
+                  ...store.sanitizeSaveObject(guestSaveBeforeLogin),
+                  riderName:
+                    guestSaveBeforeLogin.riderName !== 'Apex Rider'
+                      ? guestSaveBeforeLogin.riderName
+                      : (user.displayName ?? 'Apex Rider').slice(0, 24),
+                }
+              : {
+                  ...createDefaultSaveData(),
+                  riderName: (user.displayName ?? 'Apex Rider').slice(0, 24),
+                };
+
+          await createPlayerCloudProfile(user, freshSave);
+          cloudSyncUidRef.current = user.uid;
+          const hydrated = store.switchToUidStorage(user.uid, freshSave);
+          syncEngineToActiveSave(hydrated);
+          setMergeConflict(null);
+          if (enterMenuAfter && screenRef.current !== 'loading') {
+            setScreen('menu');
+          }
+          showLiveNotification({
+            id: `welcome-${Date.now()}`,
+            kind: 'achievement',
+            title: guestHasProgress ? 'Guest Progress Linked' : 'Google Account Connected',
+            subtitle: user.email ?? 'Cloud sync enabled',
+            rewardText: 'Synced',
+          });
+          return;
+        }
+
+        // Existing cloud save found
+        if (
+          isInteractiveLogin &&
+          guestHasProgress &&
+          guestSaveBeforeLogin &&
+          store.getActiveStorageKey().includes('guest')
+        ) {
+          // Pause and ask player how to resolve cloud vs local guest save
+          setMergeConflict({
+            user,
+            cloudSave: cloudState.saveData,
+            guestSave: guestSaveBeforeLogin,
+          });
+          if (screenRef.current !== 'loading') {
+            setScreen('auth');
+          }
+          return;
+        }
+
+        await recordAccountLogin(user);
+        cloudSyncUidRef.current = user.uid;
+        const hydrated = store.switchToUidStorage(user.uid, cloudState.saveData);
+        syncEngineToActiveSave(hydrated);
+        setMergeConflict(null);
+        if (enterMenuAfter && screenRef.current !== 'loading') {
+          setScreen('menu');
+        }
+      } catch (err) {
+        setAuthError(formatAuthError(err));
+      } finally {
+        setAuthBusy(false);
+      }
+    },
+    [formatAuthError, showLiveNotification, syncEngineToActiveSave],
+  );
+
+  // Firebase Authentication state restoration listener
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setAuthUser(user);
+      setAuthReady(true);
+
+      if (!user) {
+        cloudSyncUidRef.current = null;
+        return;
+      }
+
+      // Interactive signInWithPopup flow hydrates explicitly to handle guest merge prompt
+      if (explicitSignInInFlightRef.current) return;
+
+      // Returning authenticated session restored on reload
+      void hydrateAuthenticatedUser(user, false, screenRef.current === 'auth');
+    });
+
+    return () => {
+      unsubscribe();
+      if (cloudSaveTimerRef.current !== null) {
+        window.clearTimeout(cloudSaveTimerRef.current);
+      }
+    };
+  }, [hydrateAuthenticatedUser]);
+
+  const handleContinueWithGoogle = useCallback(async () => {
+    if (authBusy) return;
+    setAuthError(null);
+    setAuthBusy(true);
+    explicitSignInInFlightRef.current = true;
+    try {
+      const cred = await signInWithPopup(auth, googleProvider);
+      setAuthUser(cred.user);
+      await hydrateAuthenticatedUser(cred.user, true, true);
+    } catch (err) {
+      setAuthError(formatAuthError(err));
+      setAuthBusy(false);
+    } finally {
+      explicitSignInInFlightRef.current = false;
+    }
+  }, [authBusy, formatAuthError, hydrateAuthenticatedUser]);
+
+  const handleSwitchAccount = useCallback(async () => {
+    setProfileOpen(false);
+    if (cloudSaveTimerRef.current !== null) {
+      window.clearTimeout(cloudSaveTimerRef.current);
+      cloudSaveTimerRef.current = null;
+    }
+    setAuthError(null);
+    setAuthBusy(true);
+    explicitSignInInFlightRef.current = true;
+    try {
+      // Flush active account progress before switching
+      const prevUid = cloudSyncUidRef.current;
+      if (prevUid && auth.currentUser?.uid === prevUid && storeRef.current) {
+        await savePlayerCloudSave(prevUid, storeRef.current.getSnapshot()).catch(() => {});
+      }
+      cloudSyncUidRef.current = null;
+      const cred = await signInWithPopup(auth, googleProvider);
+      setAuthUser(cred.user);
+      await hydrateAuthenticatedUser(cred.user, false, true);
+    } catch (err) {
+      setAuthError(formatAuthError(err));
+      setScreen('auth');
+    } finally {
+      explicitSignInInFlightRef.current = false;
+      setAuthBusy(false);
+    }
+  }, [formatAuthError, hydrateAuthenticatedUser]);
+
+  const handleSignOut = useCallback(async () => {
+    setProfileOpen(false);
+    if (cloudSaveTimerRef.current !== null) {
+      window.clearTimeout(cloudSaveTimerRef.current);
+      cloudSaveTimerRef.current = null;
+    }
+    const prevUid = cloudSyncUidRef.current;
+    if (prevUid && auth.currentUser?.uid === prevUid && storeRef.current) {
+      await savePlayerCloudSave(prevUid, storeRef.current.getSnapshot()).catch(() => {});
+    }
+    cloudSyncUidRef.current = null;
+    setMergeConflict(null);
+    setAuthError(null);
+    await signOut(auth);
+    setAuthUser(null);
+    if (storeRef.current) {
+      const guest = storeRef.current.switchToGuestStorage(false);
+      syncEngineToActiveSave(guest);
+    }
+    setScreen('auth');
+  }, [syncEngineToActiveSave]);
+
+  const handleContinueAsGuest = useCallback(() => {
+    engineRef.current?.audio.playUiClick('confirm');
+    setAuthError(null);
+    setMergeConflict(null);
+    cloudSyncUidRef.current = null;
+    if (storeRef.current) {
+      const guest = storeRef.current.switchToGuestStorage(false);
+      syncEngineToActiveSave(guest);
+    }
+    setScreen('menu');
+  }, [syncEngineToActiveSave]);
+
+  const handleResolveMerge = useCallback(
+    async (choice: 'cloud' | 'merge' | 'guest') => {
+      if (!mergeConflict || !storeRef.current) return;
+      const { user, cloudSave, guestSave } = mergeConflict;
+      setAuthBusy(true);
+      setAuthError(null);
+      try {
+        const chosen =
+          choice === 'cloud'
+            ? cloudSave
+            : choice === 'guest'
+              ? guestSave
+              : mergeProgressionSaves(cloudSave, guestSave);
+
+        const sanitized = storeRef.current.sanitizeSaveObject(chosen);
+        await savePlayerCloudSave(user.uid, sanitized);
+        await recordAccountLogin(user);
+        cloudSyncUidRef.current = user.uid;
+        const hydrated = storeRef.current.switchToUidStorage(user.uid, sanitized);
+        syncEngineToActiveSave(hydrated);
+        setMergeConflict(null);
+        setScreen('menu');
+        showLiveNotification({
+          id: `merge-${Date.now()}`,
+          kind: 'achievement',
+          title:
+            choice === 'merge'
+              ? 'Saves Merged Successfully'
+              : choice === 'cloud'
+                ? 'Cloud Save Restored'
+                : 'Guest Progress Saved to Cloud',
+          subtitle: user.email ?? 'Synced',
+          rewardText: `${hydrated.unlockedBikeIds.length} Bikes`,
+        });
+      } catch (err) {
+        setAuthError(formatAuthError(err));
+      } finally {
+        setAuthBusy(false);
+      }
+    },
+    [formatAuthError, mergeConflict, showLiveNotification, syncEngineToActiveSave],
+  );
+
+  // Subscribe to persistent progression updates (and debounced Firestore cloud sync)
   useEffect(() => {
     const store = storeRef.current!;
     return store.subscribe((next) => {
       setSaveData(next);
+      if (cloudSyncUidRef.current && screenRef.current !== 'racing') {
+        scheduleCloudSave(next);
+      }
     });
-  }, []);
+  }, [scheduleCloudSave]);
 
   // Cleanup notification timer on unmount
   useEffect(() => {
@@ -327,7 +658,7 @@ export default function App() {
               0,
               snap.nearMissCount - cursor.nearMisses,
             );
-            const intervalElapsed = nowMs - cursor.lastSyncMs >= 480;
+            const intervalElapsed = nowMs - cursor.lastSyncMs >= 1000;
 
             if (intervalElapsed || overtakeDelta > 0 || nearMissDelta > 0) {
               const distDelta = Math.max(0, snap.distanceKm - cursor.distanceKm);
@@ -491,6 +822,36 @@ export default function App() {
             sessionUnlockedAchievementIds: cursor.unlockedAchievementIds,
           });
           setRunSummary(summary);
+          if (cloudSyncUidRef.current) {
+            scheduleCloudSave(store.getSnapshot());
+          }
+          // Non-blocking post-run sync to Apex Intelligence Engine daily challenge (never in 60fps loop)
+          if (cloudSyncUidRef.current && auth.currentUser) {
+            void syncAIEDailyProgress({
+              deltaDistanceKm: Math.max(0, snap.distanceKm),
+              deltaOvertakes: Math.max(0, snap.overtakeCount),
+              deltaNearMisses: Math.max(0, snap.nearMissCount),
+              deltaWheelieSec: Math.max(0, snap.wheelieTimeSec),
+              peakSpeedKmh: Math.max(0, snap.topSpeedReachedKmh),
+              bestSurvivalSec: Math.max(0, snap.bestSurvivalStreakSec),
+              policeEscapedCount: policeEscaped ? 1 : 0,
+              careerMissionCompletedCount: missionId && missionSucceeded ? 1 : 0,
+            })
+              .then((res) => {
+                if (res.justCompleted && res.dailyChallenge) {
+                  showLiveNotification({
+                    id: `aie-daily-${res.dailyChallenge.challengeId}-${Date.now()}`,
+                    kind: 'daily-challenge',
+                    title: `Apex Daily Ready: ${res.dailyChallenge.title}`,
+                    subtitle: 'Claim in Garage HQ',
+                    rewardText: `+${res.dailyChallenge.rewardCredits.toLocaleString()} CR`,
+                  });
+                }
+              })
+              .catch(() => {
+                // Non-blocking: local progression and standard dailies remain unaffected
+              });
+          }
 
           // Display professional reward animation upon completing a Career Mission or Police Chase Escape
           if (missionId && missionSucceeded && summary.missionTitle) {
@@ -737,6 +1098,23 @@ export default function App() {
     [],
   );
 
+  const handleOpenGarageHQ = useCallback(() => {
+    const engine = engineRef.current;
+    const store = storeRef.current!;
+    store.ensureDailyChallengesFresh(true);
+    store.flushProgressToStorage();
+    const snap = store.getSnapshot();
+    engine?.audio.playUiClick('select');
+    setRunSummary(null);
+    setLiveNotification(null);
+    setScreen('garage-hq');
+    engine?.setScreen('missions', {
+      environmentId: snap.settings.environmentId,
+      timeOfDay: snap.settings.timeOfDay,
+      weather: snap.settings.weather,
+    });
+  }, []);
+
   const handleOpenCareer = useCallback(() => {
     const engine = engineRef.current;
     const store = storeRef.current!;
@@ -779,6 +1157,9 @@ export default function App() {
     const store = storeRef.current!;
     store.flushProgressToStorage();
     const snap = store.getSnapshot();
+    if (cloudSyncUidRef.current) {
+      scheduleCloudSave(snap);
+    }
     const bike = getMotorcycleById(snap.selectedBikeId);
     const liveryId = snap.selectedLiveries[bike.id] ?? bike.liveries[0].id;
     const upgrades = store.getUpgradesForBike(bike.id);
@@ -800,7 +1181,7 @@ export default function App() {
       timeOfDay: snap.settings.timeOfDay,
       weather: snap.settings.weather,
     });
-  }, []);
+  }, [scheduleCloudSave]);
 
   const handlePinMission = useCallback((missionId: string) => {
     storeRef.current!.setPinnedRacingMission(missionId);
@@ -822,6 +1203,32 @@ export default function App() {
       setActiveReward(payload);
     }
   }, []);
+
+  const handleAIERewardClaimed = useCallback(
+    (claim: AIEClaimResponseDTO, challengeTitle: string) => {
+      storeRef.current!.applyVerifiedServerBalance(
+        claim.newCredits,
+        claim.newXp,
+        claim.newLevel,
+      );
+      engineRef.current?.audio.playUiClick('confirm');
+      setActiveReward({
+        source: 'daily-challenge',
+        title: challengeTitle,
+        subtitle: `Verified by ${claim.engineName} · Tx ${claim.txId}`,
+        creditsEarned: claim.rewardCredits,
+        difficultyBonusCredits: 0,
+        xpEarned: claim.rewardXp,
+        previousLevel: claim.previousLevel,
+        newLevel: claim.newLevel,
+        previousXp: claim.previousXp,
+        newXp: claim.newXp,
+        nextLevelXp: claim.nextLevelXp,
+        unlockedAchievementTitles: [],
+      });
+    },
+    [],
+  );
 
   const handleInspectBike = useCallback((bikeId: string) => {
     const engine = engineRef.current;
@@ -1037,7 +1444,12 @@ export default function App() {
         }}
         onDissolveStart={() => {
           engineRef.current?.setRenderPaused(false);
-          setScreen('menu');
+          // STEP 2: Open Google Sign-In screen immediately after startup animation
+          // (Returning authenticated Google players go straight to Main Menu after session restore)
+          const hasReturningUser = Boolean(auth.currentUser);
+          setScreen(
+            hasReturningUser && !mergeConflict && !authError ? 'menu' : 'auth',
+          );
           (engineRef.current?.audio ?? audioRef.current)?.setMusicPlaying(
             true,
             'menu',
@@ -1048,11 +1460,41 @@ export default function App() {
         }}
       />
 
+      {/* Post-Startup Futuristic Google Sign-In & Guest Access Screen */}
+      <AuthScreen
+        visible={screen === 'auth'}
+        authReady={authReady}
+        busy={authBusy}
+        errorMessage={authError}
+        currentUser={authUser}
+        mergeConflict={mergeConflict}
+        onContinueWithGoogle={() => {
+          void handleContinueWithGoogle();
+        }}
+        onContinueAsGuest={handleContinueAsGuest}
+        onEnterMenu={() => {
+          engineRef.current?.audio.playUiClick('confirm');
+          setScreen('menu');
+        }}
+        onSwitchAccount={() => {
+          void handleSwitchAccount();
+        }}
+        onSignOut={() => {
+          void handleSignOut();
+        }}
+        onResolveMerge={(choice) => {
+          void handleResolveMerge(choice);
+        }}
+        onClearError={() => setAuthError(null)}
+      />
+
       {/* Main Menu Overlay over Live 3D Expressway */}
       {screen === 'menu' && (
         <MainMenu
           saveData={saveData}
           selectedMode={selectedMode}
+          authPhotoUrl={authUser?.photoURL ?? null}
+          isCloudSynced={Boolean(authUser)}
           onSelectMode={(mode) => {
             engineRef.current?.audio.playUiClick('select');
             setSelectedMode(mode);
@@ -1065,6 +1507,7 @@ export default function App() {
           }}
           onOpenPoliceChase={handleOpenPoliceChase}
           onOpenMissions={handleOpenMissions}
+          onOpenGarageHQ={handleOpenGarageHQ}
           onOpenCareer={handleOpenCareer}
           onOpenShowroom={handleOpenShowroom}
           onOpenSettings={() => {
@@ -1118,6 +1561,26 @@ export default function App() {
             )
           }
           onOpenShowroom={() => handleOpenShowroom('catalog')}
+          onBackToMenu={handleBackToMenu}
+        />
+      )}
+
+      {/* Garage HQ — Apex Intelligence Engine Dashboard */}
+      {screen === 'garage-hq' && (
+        <GarageHQ
+          saveData={saveData}
+          isAuthenticated={Boolean(authUser)}
+          authEmail={authUser?.email ?? null}
+          onRequireSignIn={() => {
+            engineRef.current?.audio.playUiClick('select');
+            setScreen('auth');
+          }}
+          onOpenShowroom={handleOpenShowroom}
+          onOpenCareer={handleOpenCareer}
+          onOpenPoliceChase={handleOpenPoliceChase}
+          onOpenMissions={handleOpenMissions}
+          onStartMode={(mode) => handleStartRace(mode)}
+          onRewardClaimed={handleAIERewardClaimed}
           onBackToMenu={handleBackToMenu}
         />
       )}
@@ -1190,7 +1653,6 @@ export default function App() {
             engineRef.current?.cycleCameraMode();
           }}
           onToggleHeadlights={() => {
-            engineRef.current?.audio.playUiClick('select');
             engineRef.current?.toggleHeadlights();
           }}
           onToggleBeamMode={() => {
@@ -1270,7 +1732,18 @@ export default function App() {
       {profileOpen && (
         <ProfileModal
           progression={saveData}
+          authUser={authUser}
           onUpdateRiderName={handleUpdateRiderName}
+          onSignInWithGoogle={() => {
+            setProfileOpen(false);
+            void handleContinueWithGoogle();
+          }}
+          onSwitchAccount={() => {
+            void handleSwitchAccount();
+          }}
+          onSignOut={() => {
+            void handleSignOut();
+          }}
           onClose={() => {
             engineRef.current?.audio.playUiClick('back');
             setProfileOpen(false);

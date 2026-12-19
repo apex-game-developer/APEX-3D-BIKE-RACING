@@ -14,7 +14,7 @@ const QUALITY_LABELS: Record<string, string> = {
   ultra: 'Ultra',
 };
 
-export const PerformanceOverlay: React.FC<PerformanceOverlayProps> = ({
+export const PerformanceOverlay: React.FC<PerformanceOverlayProps> = React.memo(({
   stats,
   visible,
 }) => {
@@ -87,4 +87,4 @@ export const PerformanceOverlay: React.FC<PerformanceOverlayProps> = ({
       </div>
     </aside>
   );
-};
+});

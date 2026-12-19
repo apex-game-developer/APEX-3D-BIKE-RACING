@@ -75,6 +75,20 @@ const CAMERA_PRESETS: { id: ShowroomCameraAngle; label: string }[] = [
   { id: 'cockpit', label: 'Cockpit' },
 ];
 
+function formatCatalogPrice(credits: number): string {
+  if (credits >= 1_000_000) {
+    const millions = credits / 1_000_000;
+    const text = Number.isInteger(millions)
+      ? millions.toString()
+      : millions.toFixed(1).replace(/\.0$/, '');
+    return `${text}M CR`;
+  }
+  if (credits >= 1000) {
+    return `${Math.round(credits / 1000)}k CR`;
+  }
+  return `${credits.toLocaleString()} CR`;
+}
+
 export const ShowroomGarage: React.FC<ShowroomGarageProps> = ({
   saveData,
   inspectedBikeId,
@@ -96,11 +110,16 @@ export const ShowroomGarage: React.FC<ShowroomGarageProps> = ({
   const [previewUpgradeKey, setPreviewUpgradeKey] =
     useState<keyof BikeUpgradeLevels | null>('engine');
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
+  const [purchaseModalOpen, setPurchaseModalOpen] = useState(false);
 
   useEffect(() => {
     setActiveTab(initialTab);
     setDockCollapsed(false);
   }, [initialTab]);
+
+  useEffect(() => {
+    setPurchaseModalOpen(false);
+  }, [inspectedBikeId]);
 
   const bike = getMotorcycleById(inspectedBikeId);
   const equippedBike = getMotorcycleById(saveData.selectedBikeId);
@@ -135,21 +154,27 @@ export const ShowroomGarage: React.FC<ShowroomGarageProps> = ({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code === 'KeyH') {
-        setDockCollapsed((prev) => !prev);
-      } else if (e.code === 'Escape') {
+      if (e.code === 'Escape') {
+        if (purchaseModalOpen) {
+          setPurchaseModalOpen(false);
+          return;
+        }
         onBackToMenu();
+        return;
+      }
+      if (e.code === 'KeyH' && !purchaseModalOpen) {
+        setDockCollapsed((prev) => !prev);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onBackToMenu]);
+  }, [onBackToMenu, purchaseModalOpen]);
 
   const showTempMessage = (msg: string) => {
     setFeedbackMsg(msg);
     window.setTimeout(() => {
       setFeedbackMsg((curr) => (curr === msg ? null : curr));
-    }, 2400);
+    }, 3200);
   };
 
   const stepBike = (delta: number) => {
@@ -167,12 +192,23 @@ export const ShowroomGarage: React.FC<ShowroomGarageProps> = ({
       onLaunchRide(bike.id);
       return;
     }
-    const res = onSelectOrPurchaseBike(bike.id);
-    if (!res.ok && res.reason) {
-      showTempMessage(res.reason);
-    } else {
-      showTempMessage(`Purchased and equipped ${bike.model}`);
+    setPurchaseModalOpen(true);
+  };
+
+  const handleConfirmPurchase = () => {
+    if (isUnlocked) {
+      setPurchaseModalOpen(false);
+      return;
     }
+    const res = onSelectOrPurchaseBike(bike.id);
+    if (!res.ok) {
+      if (res.reason) {
+        showTempMessage(res.reason);
+      }
+      return;
+    }
+    setPurchaseModalOpen(false);
+    showTempMessage(`Purchased and equipped ${bike.model}`);
   };
 
   const handleUpgrade = (category: keyof BikeUpgradeLevels) => {
@@ -481,7 +517,7 @@ export const ShowroomGarage: React.FC<ShowroomGarageProps> = ({
                               ? 'Equipped'
                               : owned
                                 ? 'Owned'
-                                : `${Math.round(item.priceCredits / 1000)}k CR`}
+                                : formatCatalogPrice(item.priceCredits)}
                           </span>
                         </div>
                       </button>
@@ -970,6 +1006,129 @@ export const ShowroomGarage: React.FC<ShowroomGarageProps> = ({
           </div>
         )}
       </div>
+
+      {/* Purchase Confirmation & Insufficient Credits Modal */}
+      {purchaseModalOpen && !isUnlocked && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="purchase-modal-title"
+          className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-black/82 p-4"
+          onClick={() => setPurchaseModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-xl border border-white/15 bg-[#0B101B] p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-[11px] font-semibold tracking-wider text-sky-400 uppercase">
+                  {bike.isFlyingBike ? 'Exclusive Premium Flying Superbike' : `${bike.bikeClass} Purchase`}
+                </p>
+                <h2
+                  id="purchase-modal-title"
+                  className="font-display mt-0.5 text-xl font-bold text-white"
+                >
+                  {bike.model}
+                </h2>
+                <p className="text-xs text-slate-400">
+                  {bike.manufacturer} · {bike.gearRatios.length}-Speed · {bike.horsepower} HP
+                </p>
+              </div>
+              <span className="rounded border border-white/12 bg-white/5 px-2 py-1 font-mono-tabular text-xs font-semibold text-slate-200">
+                {bike.nosTopSpeedKmh
+                  ? `${Math.round(bike.topSpeedKmh * unitFactor)}/${Math.round(bike.nosTopSpeedKmh * unitFactor)} ${unitLabel}`
+                  : `${Math.round(bike.topSpeedKmh * unitFactor)} ${unitLabel}`}
+              </span>
+            </div>
+
+            <div className="mt-4 space-y-2 rounded-lg border border-white/10 bg-[#101626] p-3.5 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Purchase Price</span>
+                <span className="font-mono-tabular text-sm font-bold text-white">
+                  {bike.priceCredits.toLocaleString()} CR
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Your Current Credits</span>
+                <span
+                  className={`font-mono-tabular text-sm font-semibold ${
+                    saveData.credits >= bike.priceCredits
+                      ? 'text-emerald-400'
+                      : 'text-amber-300'
+                  }`}
+                >
+                  {saveData.credits.toLocaleString()} CR
+                </span>
+              </div>
+              <div className="border-t border-white/10 pt-2 flex items-center justify-between">
+                {saveData.credits >= bike.priceCredits ? (
+                  <>
+                    <span className="text-slate-300">Balance After Purchase</span>
+                    <span className="font-mono-tabular text-sm font-bold text-emerald-400">
+                      {(saveData.credits - bike.priceCredits).toLocaleString()} CR
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="font-medium text-rose-300">Remaining Credits Needed</span>
+                    <span className="font-mono-tabular text-sm font-bold text-rose-400">
+                      {(bike.priceCredits - saveData.credits).toLocaleString()} CR
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {saveData.credits < bike.priceCredits ? (
+              <div className="mt-3 rounded-lg border border-rose-500/35 bg-rose-950/35 px-3.5 py-2.5 text-xs text-rose-200">
+                <p className="font-semibold text-rose-300">Insufficient Credits</p>
+                <p className="mt-0.5 leading-relaxed">
+                  You currently have{' '}
+                  <span className="font-mono-tabular font-semibold text-white">
+                    {saveData.credits.toLocaleString()} CR
+                  </span>
+                  . Earn{' '}
+                  <span className="font-mono-tabular font-semibold text-rose-300">
+                    {(bike.priceCredits - saveData.credits).toLocaleString()} more CR
+                  </span>{' '}
+                  in races, missions, and challenges to unlock {bike.model}.
+                </p>
+              </div>
+            ) : (
+              <p className="mt-3 text-xs text-slate-300">
+                Confirm purchasing <span className="font-semibold text-white">{bike.model}</span> for{' '}
+                <span className="font-mono-tabular font-semibold text-amber-300">
+                  {bike.priceCredits.toLocaleString()} CR
+                </span>
+                ? It will be unlocked permanently and equipped immediately.
+              </p>
+            )}
+
+            <div className="mt-4 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setPurchaseModalOpen(false)}
+                className="h-9 rounded-md border border-white/15 bg-white/5 px-4 text-xs font-medium text-slate-200 transition-colors hover:bg-white/10"
+              >
+                {saveData.credits >= bike.priceCredits ? 'Cancel' : 'Close'}
+              </button>
+              <button
+                type="button"
+                disabled={saveData.credits < bike.priceCredits}
+                onClick={handleConfirmPurchase}
+                className={`h-9 rounded-md px-4 text-xs font-semibold transition-colors ${
+                  saveData.credits >= bike.priceCredits
+                    ? 'bg-[#E11D48] text-white hover:bg-[#BE123C] cursor-pointer'
+                    : 'bg-white/10 text-slate-500 cursor-not-allowed'
+                }`}
+              >
+                Confirm Purchase
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

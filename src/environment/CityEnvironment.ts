@@ -731,7 +731,7 @@ export class CityEnvironment {
 
     for (let i = 0; i < SEGMENT_COUNT; i += 1) {
       const seg = new THREE.Group();
-      seg.position.z = -i * SEGMENT_LENGTH;
+      seg.position.z = (1 - i) * SEGMENT_LENGTH;
 
       const road = new THREE.Mesh(roadGeo, this.roadMat);
       road.position.y = 0.02;
@@ -1751,22 +1751,26 @@ export class CityEnvironment {
     this.standardGantries.forEach((g) => { g.visible = !usePortals; });
     this.futuristicPortals.forEach((p) => { p.visible = usePortals; });
 
+    let nextRoadMap = this.roadTextureDry;
     if (showDesert) {
-      this.roadMat.map = this.roadTextureDesert;
+      nextRoadMap = this.roadTextureDesert;
       this.landGroundMaterial.color.setHex(0xb87646);
       this.barrierMat.color.setHex(0x6d5748);
     } else if (showFuturistic) {
-      this.roadMat.map = this.roadTextureFuturistic;
+      nextRoadMap = this.roadTextureFuturistic;
       this.barrierMat.color.setHex(0x141a28);
     } else if (showMountain) {
-      this.roadMat.map = this.roadTextureDry;
+      nextRoadMap = this.roadTextureDry;
       this.landGroundMaterial.color.setHex(0x284031);
       this.barrierMat.color.setHex(0x3a424e);
     } else {
-      this.roadMat.map = this.roadTextureDry;
+      nextRoadMap = this.roadTextureDry;
       this.barrierMat.color.setHex(0x2c3340);
     }
-    this.roadMat.needsUpdate = true;
+    if (this.roadMat.map !== nextRoadMap) {
+      this.roadMat.map = nextRoadMap;
+      this.roadMat.needsUpdate = true;
+    }
   }
 
   public setDetailLevel(level: ResolvedGraphicsTier): void {
@@ -1882,8 +1886,17 @@ export class CityEnvironment {
     this.skyDomeMaterial.uniforms.uTopColor.value.setHex(skyTop);
     this.skyDomeMaterial.uniforms.uHorizonColor.value.setHex(skyHorizon);
 
-    scene.background = new THREE.Color(fogColor);
-    scene.fog = new THREE.FogExp2(fogColor, fogDensity);
+    if (scene.background instanceof THREE.Color) {
+      scene.background.setHex(fogColor);
+    } else {
+      scene.background = new THREE.Color(fogColor);
+    }
+    if (scene.fog instanceof THREE.FogExp2) {
+      scene.fog.color.setHex(fogColor);
+      scene.fog.density = fogDensity;
+    } else {
+      scene.fog = new THREE.FogExp2(fogColor, fogDensity);
+    }
 
     keyLight.color.setHex(keyColor);
     keyLight.intensity = keyIntensity;
@@ -1927,7 +1940,7 @@ export class CityEnvironment {
 
   public updateHighwayScroll(deltaMeters: number): void {
     this.scrollOffset += deltaMeters;
-    const wrapThreshold = SEGMENT_LENGTH * 0.75;
+    const wrapThreshold = SEGMENT_LENGTH * 1.75;
     for (let i = 0; i < SEGMENT_COUNT; i += 1) {
       const seg = this.roadSegments[i];
       seg.position.z += deltaMeters;

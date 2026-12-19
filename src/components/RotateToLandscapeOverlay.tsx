@@ -13,7 +13,7 @@ interface RotateToLandscapeOverlayProps {
  */
 export const RotateToLandscapeOverlay: React.FC<
   RotateToLandscapeOverlayProps
-> = ({ visible, isRacing = false, onExitToMenu }) => {
+> = React.memo(({ visible, isRacing = false, onExitToMenu }) => {
   if (!visible) return null;
 
   return (
@@ -102,4 +102,4 @@ export const RotateToLandscapeOverlay: React.FC<
       </div>
     </div>
   );
-};
+});

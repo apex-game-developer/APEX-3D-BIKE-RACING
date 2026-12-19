@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type {
   BikeCustomization,
   BikeLivery,
+  FlightPhase,
   HeadlightBeamMode,
   MotorcycleSpec,
   TurnSignalMode,
@@ -11,6 +12,10 @@ import {
   buildDetailedMotorcycle,
   type BuiltMotorcycleParts,
 } from './MotorcycleGeometryBuilder';
+import {
+  updateBikeDashboard,
+  updateDashboardCustomization,
+} from './DigitalDashboardSystem';
 
 export interface MotorcycleRigHandles extends BuiltMotorcycleParts {
   spec: MotorcycleSpec;
@@ -21,16 +26,237 @@ export interface MotorcycleRigHandles extends BuiltMotorcycleParts {
   roadLightPool?: THREE.Mesh;
 }
 
+const MAX_RIG_CACHE = 8;
+const _hlWorldPos = new THREE.Vector3();
+const _hlTargetPos = new THREE.Vector3();
+const _batchNormalMatrix = new THREE.Matrix3();
+const _batchPos = new THREE.Vector3();
+const _batchNorm = new THREE.Vector3();
+
+function collectProtectedObjects(obj: unknown, out: Set<THREE.Object3D>, visited: Set<unknown>): void {
+  if (!obj || typeof obj !== 'object' || visited.has(obj)) return;
+  visited.add(obj);
+  if ((obj as THREE.Object3D).isObject3D) {
+    out.add(obj as THREE.Object3D);
+    return;
+  }
+  if (Array.isArray(obj)) {
+    for (let i = 0; i < obj.length; i += 1) {
+      collectProtectedObjects(obj[i], out, visited);
+    }
+    return;
+  }
+  const rec = obj as Record<string, unknown>;
+  for (const key in rec) {
+    if (Object.prototype.hasOwnProperty.call(rec, key)) {
+      collectProtectedObjects(rec[key], out, visited);
+    }
+  }
+}
+
+/**
+ * Lossless per-group static mesh batcher: merges sibling non-animated opaque meshes inside the
+ * same parent Group when they share the exact same material instance, shadow flags, renderOrder,
+ * frustumCulled flag, and attribute layout. Never crosses parent-child boundaries and never touches
+ * referenced handle objects (wheels, mudguards, mirrors, dashboards, stands, lights, wings, etc.).
+ */
+function batchStaticRigMeshes(rig: BuiltMotorcycleParts): void {
+  const protectedObjs = new Set<THREE.Object3D>();
+  const visited = new Set<unknown>();
+  // Protect all handles referenced by animations, lighting, mirrors, dashboard, branding, stand & flight systems
+  for (const key of Object.keys(rig) as (keyof BuiltMotorcycleParts)[]) {
+    if (key === 'materials' || key === 'kinematics' || key === 'lightingAudioConfig') continue;
+    collectProtectedObjects(rig[key], protectedObjs, visited);
+  }
+
+  // Track geometry refcounts so we only dispose replaced geometries with zero remaining users
+  const geoRefCounts = new Map<THREE.BufferGeometry, number>();
+  rig.root.traverse((obj) => {
+    const m = obj as THREE.Mesh;
+    if (m.isMesh && m.geometry) {
+      geoRefCounts.set(m.geometry, (geoRefCounts.get(m.geometry) ?? 0) + 1);
+    }
+  });
+
+  const groupsToScan: THREE.Object3D[] = [];
+  rig.root.traverse((obj) => {
+    if (obj.children.length >= 2) {
+      groupsToScan.push(obj);
+    }
+  });
+
+  for (let gIdx = 0; gIdx < groupsToScan.length; gIdx += 1) {
+    const parent = groupsToScan[gIdx];
+    const buckets = new Map<string, THREE.Mesh[]>();
+
+    for (let cIdx = 0; cIdx < parent.children.length; cIdx += 1) {
+      const child = parent.children[cIdx] as THREE.Mesh;
+      if (!child.isMesh || (child as THREE.InstancedMesh).isInstancedMesh) continue;
+      if (child.children.length > 0) continue;
+      if (child.name !== '') continue;
+      if (child.visible === false) continue;
+      if (protectedObjs.has(child)) continue;
+      if (child.userData && Object.keys(child.userData).length > 0) continue;
+      if (Array.isArray(child.material) || !child.material) continue;
+      const mat = child.material as THREE.Material;
+      if (mat.transparent) continue;
+
+      const geo = child.geometry;
+      if (!geo) continue;
+      const posAttr = geo.getAttribute('position');
+      if (!posAttr || posAttr.itemSize !== 3) continue;
+
+      child.updateMatrix();
+      if (child.matrix.determinant() <= 0) continue;
+
+      const normAttr = geo.getAttribute('normal');
+      const uvAttr = geo.getAttribute('uv');
+      const hasNorm = Boolean(normAttr && normAttr.itemSize === 3);
+      const hasUv = Boolean(uvAttr && uvAttr.itemSize === 2);
+
+      // Keep exact same attribute signature, material instance, and rendering state
+      const bucketKey = `${mat.uuid}|${child.castShadow ? 1 : 0}|${child.receiveShadow ? 1 : 0}|${child.frustumCulled ? 1 : 0}|${child.renderOrder}|${hasNorm ? 1 : 0}|${hasUv ? 1 : 0}`;
+      let list = buckets.get(bucketKey);
+      if (!list) {
+        list = [];
+        buckets.set(bucketKey, list);
+      }
+      list.push(child);
+    }
+
+    buckets.forEach((meshes) => {
+      if (meshes.length < 2) return;
+
+      const sampleGeo = meshes[0].geometry;
+      const hasNorm = Boolean(sampleGeo.getAttribute('normal'));
+      const hasUv = Boolean(sampleGeo.getAttribute('uv'));
+
+      let totalVerts = 0;
+      let totalIndices = 0;
+      for (let i = 0; i < meshes.length; i += 1) {
+        const g = meshes[i].geometry;
+        totalVerts += g.getAttribute('position').count;
+        totalIndices += g.index ? g.index.count : g.getAttribute('position').count;
+      }
+      if (totalVerts === 0 || totalIndices === 0) return;
+
+      const positions = new Float32Array(totalVerts * 3);
+      const normals = hasNorm ? new Float32Array(totalVerts * 3) : null;
+      const uvs = hasUv ? new Float32Array(totalVerts * 2) : null;
+      const indices =
+        totalVerts > 65535
+          ? new Uint32Array(totalIndices)
+          : new Uint16Array(totalIndices);
+
+      let vOffset = 0;
+      let iOffset = 0;
+
+      for (let i = 0; i < meshes.length; i += 1) {
+        const mesh = meshes[i];
+        const geo = mesh.geometry;
+        const posAttr = geo.getAttribute('position');
+        const normAttr = normals ? geo.getAttribute('normal') : null;
+        const uvAttr = uvs ? geo.getAttribute('uv') : null;
+        const mat4 = mesh.matrix;
+        const vCount = posAttr.count;
+
+        if (normals) {
+          _batchNormalMatrix.getNormalMatrix(mat4);
+        }
+
+        for (let v = 0; v < vCount; v += 1) {
+          _batchPos.fromBufferAttribute(posAttr, v).applyMatrix4(mat4);
+          const p3 = (vOffset + v) * 3;
+          positions[p3] = _batchPos.x;
+          positions[p3 + 1] = _batchPos.y;
+          positions[p3 + 2] = _batchPos.z;
+
+          if (normals && normAttr) {
+            _batchNorm.fromBufferAttribute(normAttr, v).applyMatrix3(_batchNormalMatrix).normalize();
+            normals[p3] = _batchNorm.x;
+            normals[p3 + 1] = _batchNorm.y;
+            normals[p3 + 2] = _batchNorm.z;
+          }
+
+          if (uvs && uvAttr) {
+            const p2 = (vOffset + v) * 2;
+            uvs[p2] = uvAttr.getX(v);
+            uvs[p2 + 1] = uvAttr.getY(v);
+          }
+        }
+
+        if (geo.index) {
+          const idxArr = geo.index.array;
+          for (let k = 0; k < idxArr.length; k += 1) {
+            indices[iOffset + k] = idxArr[k] + vOffset;
+          }
+          iOffset += idxArr.length;
+        } else {
+          for (let k = 0; k < vCount; k += 1) {
+            indices[iOffset + k] = vOffset + k;
+          }
+          iOffset += vCount;
+        }
+
+        vOffset += vCount;
+      }
+
+      const mergedGeo = new THREE.BufferGeometry();
+      mergedGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      if (normals) {
+        mergedGeo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+      } else {
+        mergedGeo.computeVertexNormals();
+      }
+      if (uvs) {
+        mergedGeo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+      }
+      mergedGeo.setIndex(new THREE.BufferAttribute(indices, 1));
+      mergedGeo.computeBoundingSphere();
+
+      const first = meshes[0];
+      const mergedMesh = new THREE.Mesh(mergedGeo, first.material);
+      mergedMesh.castShadow = first.castShadow;
+      mergedMesh.receiveShadow = first.receiveShadow;
+      mergedMesh.frustumCulled = first.frustumCulled;
+      mergedMesh.renderOrder = first.renderOrder;
+      parent.add(mergedMesh);
+
+      for (let i = 0; i < meshes.length; i += 1) {
+        const oldMesh = meshes[i];
+        const oldGeo = oldMesh.geometry;
+        parent.remove(oldMesh);
+        const left = (geoRefCounts.get(oldGeo) ?? 1) - 1;
+        geoRefCounts.set(oldGeo, left);
+        if (left <= 0) {
+          oldGeo.dispose();
+        }
+      }
+    });
+  }
+}
+
 export class MotorcycleModelManager {
   private activeRig: MotorcycleRigHandles | null = null;
+  private rigCache = new Map<string, MotorcycleRigHandles>();
   private sharedHeadlightPoolTex: THREE.CanvasTexture | null = null;
+  private mirrorGlassMaterials?: { left: THREE.Material; right: THREE.Material };
   private lowQualityLighting = false;
+
+  public setMirrorGlassMaterials(mats: {
+    left: THREE.Material;
+    right: THREE.Material;
+  }): void {
+    this.mirrorGlassMaterials = mats;
+  }
 
   public setLowQualityLighting(low: boolean): void {
     this.lowQualityLighting = low;
-    if (low && this.activeRig?.headlightBeam) {
-      this.activeRig.headlightBeam.visible = false;
-    }
+  }
+
+  public setActiveRigVisible(visible: boolean): void {
+    if (!this.activeRig) return;
+    this.activeRig.root.visible = visible;
   }
 
   public mountMotorcycleRig(
@@ -40,45 +266,105 @@ export class MotorcycleModelManager {
     mode: 'showroom' | 'racing',
     customization?: BikeCustomization,
   ): MotorcycleRigHandles {
-    this.unmountActiveRig();
+    const desiredRim = customization?.rimStyle ?? spec.design.wheels;
+    const cacheKey = `${spec.id}::${desiredRim}`;
 
-    const built = buildDetailedMotorcycle(spec, livery, mode, customization);
-
-    // On the expressway, road surface mesh sits at Y = 0.02; in showroom, turntable top is Y = 0.0
-    built.root.position.set(0, mode === 'racing' ? 0.02 : 0, 0);
-
-    // Subtle additive road-projected headlight pool for clear night/fog/rain road illumination
-    let roadLightPool: THREE.Mesh | undefined;
-    if (mode === 'racing') {
-      const poolTex = this.getSharedHeadlightPoolTexture();
-      const poolMat = new THREE.MeshBasicMaterial({
-        map: poolTex,
-        color: customization?.headlightColorHex || '#E8F4FF',
-        transparent: true,
-        opacity: 0.34,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      roadLightPool = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 24), poolMat);
-      roadLightPool.rotation.x = -Math.PI / 2;
-      roadLightPool.position.set(0, 0.035, -13.2);
-      roadLightPool.renderOrder = 2;
-      built.root.add(roadLightPool);
+    // Detach currently active rig cleanly without destroying cached geometry/materials
+    if (this.activeRig) {
+      this.activeRig.root.parent?.remove(this.activeRig.root);
+      this.activeRig.root.visible = false;
+      this.activeRig = null;
     }
 
-    parent.add(built.root);
+    let rig = this.rigCache.get(cacheKey);
+    if (rig) {
+      // Refresh LRU ordering
+      this.rigCache.delete(cacheKey);
+      this.rigCache.set(cacheKey, rig);
+      rig.root.visible = true;
+      // On the expressway, road surface mesh sits at Y = 0.02; in showroom, turntable top is Y = 0.0
+      rig.root.position.set(0, mode === 'racing' ? 0.02 : 0, 0);
 
-    this.activeRig = {
-      ...built,
-      spec,
-      livery,
-      customization,
-      activeRimStyle: customization?.rimStyle ?? spec.design.wheels,
-      hasDetailedModel: true,
-      roadLightPool,
-    };
+      if (mode === 'racing' && !rig.roadLightPool) {
+        const poolTex = this.getSharedHeadlightPoolTexture();
+        const poolMat = new THREE.MeshBasicMaterial({
+          map: poolTex,
+          color: customization?.headlightColorHex || '#E8F4FF',
+          transparent: true,
+          opacity: 0.34,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        });
+        const roadLightPool = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 24), poolMat);
+        roadLightPool.rotation.x = -Math.PI / 2;
+        roadLightPool.position.set(0, 0.035, -13.2);
+        roadLightPool.renderOrder = 2;
+        rig.root.add(roadLightPool);
+        rig.roadLightPool = roadLightPool;
+      }
+
+      parent.add(rig.root);
+      this.activeRig = rig;
+      this.updateAppearance(livery, customization);
+    } else {
+      // Evict oldest unused rig if cache reached capacity
+      while (this.rigCache.size >= MAX_RIG_CACHE) {
+        const oldestKey = this.rigCache.keys().next().value as string | undefined;
+        if (!oldestKey) break;
+        const oldestRig = this.rigCache.get(oldestKey);
+        this.rigCache.delete(oldestKey);
+        if (oldestRig) {
+          this.disposeRigResources(oldestRig);
+        }
+      }
+
+      const built = buildDetailedMotorcycle(
+        spec,
+        livery,
+        mode,
+        customization,
+        this.mirrorGlassMaterials,
+      );
+      batchStaticRigMeshes(built);
+      built.root.position.set(0, mode === 'racing' ? 0.02 : 0, 0);
+
+      // Subtle additive road-projected headlight pool for clear night/fog/rain road illumination
+      let roadLightPool: THREE.Mesh | undefined;
+      if (mode === 'racing') {
+        const poolTex = this.getSharedHeadlightPoolTexture();
+        const poolMat = new THREE.MeshBasicMaterial({
+          map: poolTex,
+          color: customization?.headlightColorHex || '#E8F4FF',
+          transparent: true,
+          opacity: 0.34,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        });
+        roadLightPool = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 24), poolMat);
+        roadLightPool.rotation.x = -Math.PI / 2;
+        roadLightPool.position.set(0, 0.035, -13.2);
+        roadLightPool.renderOrder = 2;
+        built.root.add(roadLightPool);
+      }
+
+      rig = {
+        ...built,
+        spec,
+        livery,
+        customization,
+        activeRimStyle: desiredRim,
+        hasDetailedModel: true,
+        roadLightPool,
+      };
+      this.rigCache.set(cacheKey, rig);
+      parent.add(rig.root);
+      this.activeRig = rig;
+    }
 
     if (mode === 'showroom') {
+      if (this.activeRig.roadLightPool) {
+        this.activeRig.roadLightPool.visible = false;
+      }
       const stand = this.activeRig.sideStand;
       this.applyPhysicsTransform({
         lateralPositionM: 0,
@@ -92,7 +378,14 @@ export class MotorcycleModelManager {
       });
       this.updateVisualEffects({
         nitrousActive: false,
+        nitrousCharge: 100,
         speedKmh: 0,
+        rpm: 0,
+        maxRpm: this.activeRig.spec.redlineRpm,
+        gear: 1,
+        maxGears: this.activeRig.spec.gearRatios.length,
+        isNeutral: true,
+        engineRunning: false,
         isDarkOrRain: false,
         elapsedSec: 0,
         headlightsOn: true,
@@ -102,9 +395,24 @@ export class MotorcycleModelManager {
         indicatorBlinkOn: false,
         flightActive: false,
         flightDeploy01: 0,
+        flightPhase: 'ground',
         altitudeM: 0,
         throttle: 0,
         isShowroom: true,
+      });
+    } else {
+      // Reset parked/stand/flight transforms cleanly when reusing a rig from showroom in racing/menu
+      this.applyPhysicsTransform({
+        lateralPositionM: 0,
+        leanAngleDeg: 0,
+        steerAngleDeg: 0,
+        pitchAngleDeg: 0,
+        wheelSpinRad: 0,
+        suspensionCompression: 0,
+        roadSurfaceY: 0.02,
+        altitudeM: 0,
+        flightDeploy01: 0,
+        standDeploy01: 0,
       });
     }
 
@@ -242,12 +550,35 @@ export class MotorcycleModelManager {
 
     this.activeRig.livery = livery;
     this.activeRig.customization = customization;
+    if (this.activeRig.mirrors?.ledAccentMat) {
+      const mDesign = this.activeRig.mirrors.design;
+      if (!mDesign.accentHexOverride) {
+        const nextMirrorAccent =
+          (this.activeRig.spec.isFlyingBike
+            ? customization?.headlightColorHex
+            : undefined) || livery.accentHex;
+        this.activeRig.mirrors.ledAccentMat.color.set(nextMirrorAccent);
+        this.activeRig.mirrors.ledAccentMat.emissive.set(nextMirrorAccent);
+      }
+    }
+    updateDashboardCustomization(
+      this.activeRig.dashboard,
+      this.activeRig.spec,
+      customization,
+    );
     return true;
   }
 
   public updateVisualEffects(params: {
     nitrousActive: boolean;
+    nitrousCharge?: number;
     speedKmh: number;
+    rpm?: number;
+    maxRpm?: number;
+    gear?: number;
+    maxGears?: number;
+    isNeutral?: boolean;
+    engineRunning?: boolean;
     isDarkOrRain: boolean;
     elapsedSec: number;
     headlightsOn?: boolean;
@@ -257,6 +588,7 @@ export class MotorcycleModelManager {
     indicatorBlinkOn?: boolean;
     flightActive?: boolean;
     flightDeploy01?: number;
+    flightPhase?: FlightPhase;
     altitudeM?: number;
     throttle?: number;
     isShowroom?: boolean;
@@ -272,23 +604,8 @@ export class MotorcycleModelManager {
     const cfg = this.activeRig.lightingAudioConfig;
     const beamProfile = isHighBeam ? cfg.headlight.highBeam : cfg.headlight.lowBeam;
 
-    // 1. Dynamic Front Headlight Beam (Off / Low Beam / High Beam) using centralized per-bike optics
-    if (this.activeRig.headlightBeam) {
-      const enableSpotBeam = lightsOn && !this.lowQualityLighting;
-      this.activeRig.headlightBeam.visible = enableSpotBeam;
-      if (enableSpotBeam) {
-        const envScale = params.isDarkOrRain ? 4.8 : 1.7;
-        this.activeRig.headlightBeam.intensity = beamProfile.intensity * envScale;
-        this.activeRig.headlightBeam.angle = beamProfile.angle;
-        this.activeRig.headlightBeam.penumbra = beamProfile.penumbra;
-        this.activeRig.headlightBeam.distance = beamProfile.distance;
-        this.activeRig.headlightBeam.target.position.set(
-          0,
-          beamProfile.targetY,
-          this.activeRig.headlightBeam.position.z + beamProfile.targetZ,
-        );
-      }
-    }
+    // 1. Front headlight optical LED lens & subtle additive lens glow (world SpotLight handled via syncExternalHeadlightSpot)
+    // Note: SpotLight stays mounted in scene with visible = true and toggles intensity only to avoid GLSL shader recompilation.
 
     // Front headlight optical LED lens & subtle additive lens glow (clearly visible day & night)
     this.activeRig.materials.headlightLed.emissiveIntensity = !lightsOn
@@ -311,8 +628,9 @@ export class MotorcycleModelManager {
 
     // Road-projected headlight beam pool
     if (this.activeRig.roadLightPool) {
-      this.activeRig.roadLightPool.visible = lightsOn;
-      if (lightsOn) {
+      const showPool = lightsOn && !params.isShowroom;
+      this.activeRig.roadLightPool.visible = showPool;
+      if (showPool) {
         const poolMat = this.activeRig.roadLightPool
           .material as THREE.MeshBasicMaterial;
         poolMat.opacity = params.isDarkOrRain
@@ -545,6 +863,30 @@ export class MotorcycleModelManager {
         m.emissiveIntensity = standGlow;
       }
     }
+
+    // Real-time 3D Digital LED Speedometer, Gear Indicator, RPM & Flight Telemetry
+    if (this.activeRig.dashboard) {
+      const spec = this.activeRig.spec;
+      updateBikeDashboard(this.activeRig.dashboard, {
+        speedKmh: params.speedKmh,
+        rpm: params.rpm ?? 0,
+        maxRpm: params.maxRpm ?? spec.redlineRpm,
+        gear: params.gear ?? 1,
+        maxGears: params.maxGears ?? spec.gearRatios.length,
+        isNeutral: Boolean(params.isNeutral),
+        engineRunning: params.engineRunning ?? !isShowroom,
+        nitrousActive: params.nitrousActive,
+        nitrousCharge: params.nitrousCharge ?? 100,
+        headlightsOn: lightsOn,
+        beamMode: params.beamMode ?? 'low',
+        leftIndicatorOn: leftLit,
+        rightIndicatorOn: rightLit,
+        brakeIntensity,
+        flightActive: isFlyingNow,
+        flightPhase: params.flightPhase ?? (isFlyingNow ? 'flying' : 'ground'),
+        altitudeM: altM,
+      });
+    }
   }
 
   /**
@@ -756,12 +1098,60 @@ export class MotorcycleModelManager {
     this.activeRig.rearWheelSpin.rotation.x = -exactRearSpin;
   }
 
+  /**
+   * Synchronizes the single persistent scene headlight SpotLight with the active bike's
+   * headlightMount without ever toggling `.visible` (prevents Three.js shader recompiles).
+   */
+  public syncExternalHeadlightSpot(
+    spot: THREE.SpotLight,
+    lightsOn: boolean,
+    beamMode: HeadlightBeamMode,
+    isDarkOrRain: boolean,
+    isShowroom: boolean,
+  ): void {
+    spot.visible = true;
+    const rig = this.activeRig;
+    if (!rig || !rig.root.visible || isShowroom || !lightsOn || this.lowQualityLighting) {
+      spot.intensity = 0;
+      return;
+    }
+
+    const cfg = rig.lightingAudioConfig;
+    const beamProfile =
+      beamMode === 'high' ? cfg.headlight.highBeam : cfg.headlight.lowBeam;
+    const envScale = isDarkOrRain ? 4.8 : 1.7;
+
+    rig.root.updateMatrixWorld(true);
+    rig.headlightMount.getWorldPosition(_hlWorldPos);
+    _hlTargetPos.set(
+      0,
+      beamProfile.targetY,
+      rig.headlightMount.position.z + beamProfile.targetZ,
+    );
+    rig.bikeBody.localToWorld(_hlTargetPos);
+
+    spot.position.copy(_hlWorldPos);
+    spot.target.position.copy(_hlTargetPos);
+    spot.target.updateMatrixWorld();
+
+    spot.color.set(
+      rig.customization?.headlightColorHex || cfg.headlight.defaultLensHex,
+    );
+    spot.intensity = beamProfile.intensity * envScale;
+    spot.angle = beamProfile.angle;
+    spot.penumbra = beamProfile.penumbra;
+    spot.distance = beamProfile.distance;
+  }
+
   public getActiveRig(): MotorcycleRigHandles | null {
     return this.activeRig;
   }
 
   private disposeMaterialSafely(material: THREE.Material | undefined): void {
     if (!material) return;
+    if ((material.userData as { __cachedSharedMat?: boolean } | undefined)?.__cachedSharedMat) {
+      return;
+    }
     const texKeys = [
       'map',
       'emissiveMap',
@@ -785,15 +1175,21 @@ export class MotorcycleModelManager {
     material.dispose();
   }
 
-  public unmountActiveRig(): void {
-    if (!this.activeRig) return;
-    const root = this.activeRig.root;
+  private disposeRigResources(rig: MotorcycleRigHandles): void {
+    const root = rig.root;
     root.parent?.remove(root);
     const disposedMaterials = new Set<THREE.Material>();
+    const disposedGeometries = new Set<THREE.BufferGeometry>();
     root.traverse((obj) => {
+      if ((obj.userData as { __managedByRider?: boolean } | undefined)?.__managedByRider) {
+        return;
+      }
       if ((obj as THREE.Mesh).isMesh) {
         const mesh = obj as THREE.Mesh;
-        mesh.geometry?.dispose();
+        if (mesh.geometry && !disposedGeometries.has(mesh.geometry)) {
+          disposedGeometries.add(mesh.geometry);
+          mesh.geometry.dispose();
+        }
         if (Array.isArray(mesh.material)) {
           mesh.material.forEach((m) => {
             if (!disposedMaterials.has(m)) {
@@ -807,11 +1203,29 @@ export class MotorcycleModelManager {
         }
       }
     });
+  }
+
+  public unmountActiveRig(): void {
+    if (!this.activeRig) return;
+    this.activeRig.root.parent?.remove(this.activeRig.root);
+    this.activeRig.root.visible = false;
     this.activeRig = null;
   }
 
+  public getCachedRigCount(): number {
+    return this.rigCache.size;
+  }
+
   public dispose(): void {
+    const active = this.activeRig;
     this.unmountActiveRig();
+    this.rigCache.forEach((rig) => {
+      this.disposeRigResources(rig);
+    });
+    this.rigCache.clear();
+    if (active && active.root.parent) {
+      this.disposeRigResources(active);
+    }
     this.sharedHeadlightPoolTex?.dispose();
     this.sharedHeadlightPoolTex = null;
   }

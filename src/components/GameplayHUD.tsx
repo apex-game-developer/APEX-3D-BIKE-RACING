@@ -237,7 +237,7 @@ function formatClock(totalSeconds: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
-export const GameplayHUD: React.FC<GameplayHUDProps> = ({
+export const GameplayHUD: React.FC<GameplayHUDProps> = React.memo(({
   mode,
   bikeSpec,
   bikeUpgrades,
@@ -1445,9 +1445,11 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
                   <span className="text-[8px] font-medium text-slate-400">G</span>
                   <span
                     style={{ fontSize: Math.max(15, layout.speedReadoutFontPx - 3) }}
-                    className="font-display font-bold leading-none text-[#F59E0B] tabular-nums"
+                    className={`font-display font-bold leading-none tabular-nums ${
+                      telemetry.isNeutral ? 'text-emerald-400' : 'text-[#F59E0B]'
+                    }`}
                   >
-                    {telemetry.gear}
+                    {telemetry.isNeutral ? 'N' : telemetry.gear}
                   </span>
                 </div>
               </div>
@@ -2291,8 +2293,12 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
                 <span className="block text-[9px] sm:text-[10px] text-slate-400">
                   GEAR
                 </span>
-                <span className="font-display text-2xl sm:text-3xl font-bold leading-none text-[#F59E0B] tabular-nums">
-                  {telemetry.gear}
+                <span
+                  className={`font-display text-2xl sm:text-3xl font-bold leading-none tabular-nums ${
+                    telemetry.isNeutral ? 'text-emerald-400' : 'text-[#F59E0B]'
+                  }`}
+                >
+                  {telemetry.isNeutral ? 'N' : telemetry.gear}
                 </span>
               </div>
             </div>
@@ -2813,4 +2819,4 @@ export const GameplayHUD: React.FC<GameplayHUDProps> = ({
       )}
     </div>
   );
-};
+});

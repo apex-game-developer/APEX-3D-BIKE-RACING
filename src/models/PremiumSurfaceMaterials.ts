@@ -6,11 +6,26 @@ export interface ProceduralSurfaceTexturePair {
   bumpMap: THREE.CanvasTexture;
 }
 
+let cachedForgedCarbonPair: ProceduralSurfaceTexturePair | null = null;
+const cachedBrushedTitaniumMap = new Map<string, ProceduralSurfaceTexturePair>();
+let cachedFlakeRoughnessTex: THREE.CanvasTexture | null = null;
+let cachedSlottedRotorTex: THREE.CanvasTexture | null = null;
+let cachedUnderglowPoolTex: THREE.CanvasTexture | null = null;
+
+function markSharedTex<T extends THREE.Texture>(tex: T): T {
+  tex.userData.__cachedSharedTex = true;
+  return tex;
+}
+
 /**
  * Generates an authentic forged carbon-fiber surface set (albedo + linear roughness + bump)
  * with chopped multi-angle carbon shards and subtle graphite specular sheen.
  */
 export function createForgedCarbonSurfaceTextures(): ProceduralSurfaceTexturePair {
+  if (cachedForgedCarbonPair) {
+    return cachedForgedCarbonPair;
+  }
+
   const size = 256;
   const colorCanvas = document.createElement('canvas');
   const roughCanvas = document.createElement('canvas');
@@ -72,29 +87,30 @@ export function createForgedCarbonSurfaceTextures(): ProceduralSurfaceTexturePai
     }
   }
 
-  const map = new THREE.CanvasTexture(colorCanvas);
+  const map = markSharedTex(new THREE.CanvasTexture(colorCanvas));
   map.colorSpace = THREE.SRGBColorSpace;
   map.wrapS = THREE.RepeatWrapping;
   map.wrapT = THREE.RepeatWrapping;
   map.repeat.set(3, 3);
-  map.anisotropy = 8;
+  map.anisotropy = 4;
   map.needsUpdate = true;
 
-  const roughnessMap = new THREE.CanvasTexture(roughCanvas);
+  const roughnessMap = markSharedTex(new THREE.CanvasTexture(roughCanvas));
   roughnessMap.wrapS = THREE.RepeatWrapping;
   roughnessMap.wrapT = THREE.RepeatWrapping;
   roughnessMap.repeat.set(3, 3);
-  roughnessMap.anisotropy = 8;
+  roughnessMap.anisotropy = 4;
   roughnessMap.needsUpdate = true;
 
-  const bumpMap = new THREE.CanvasTexture(roughCanvas);
+  const bumpMap = markSharedTex(new THREE.CanvasTexture(roughCanvas));
   bumpMap.wrapS = THREE.RepeatWrapping;
   bumpMap.wrapT = THREE.RepeatWrapping;
   bumpMap.repeat.set(3, 3);
-  bumpMap.anisotropy = 8;
+  bumpMap.anisotropy = 4;
   bumpMap.needsUpdate = true;
 
-  return { map, roughnessMap, bumpMap };
+  cachedForgedCarbonPair = { map, roughnessMap, bumpMap };
+  return cachedForgedCarbonPair;
 }
 
 /**
@@ -104,6 +120,11 @@ export function createForgedCarbonSurfaceTextures(): ProceduralSurfaceTexturePai
 export function createBrushedTitaniumTextures(
   baseTintHex = '#DCE4EE',
 ): ProceduralSurfaceTexturePair {
+  const cached = cachedBrushedTitaniumMap.get(baseTintHex);
+  if (cached) {
+    return cached;
+  }
+
   const size = 256;
   const colorCanvas = document.createElement('canvas');
   const roughCanvas = document.createElement('canvas');
@@ -146,29 +167,31 @@ export function createBrushedTitaniumTextures(
     }
   }
 
-  const map = new THREE.CanvasTexture(colorCanvas);
+  const map = markSharedTex(new THREE.CanvasTexture(colorCanvas));
   map.colorSpace = THREE.SRGBColorSpace;
   map.wrapS = THREE.RepeatWrapping;
   map.wrapT = THREE.RepeatWrapping;
   map.repeat.set(2, 2);
-  map.anisotropy = 8;
+  map.anisotropy = 4;
   map.needsUpdate = true;
 
-  const roughnessMap = new THREE.CanvasTexture(roughCanvas);
+  const roughnessMap = markSharedTex(new THREE.CanvasTexture(roughCanvas));
   roughnessMap.wrapS = THREE.RepeatWrapping;
   roughnessMap.wrapT = THREE.RepeatWrapping;
   roughnessMap.repeat.set(2, 2);
-  roughnessMap.anisotropy = 8;
+  roughnessMap.anisotropy = 4;
   roughnessMap.needsUpdate = true;
 
-  const bumpMap = new THREE.CanvasTexture(roughCanvas);
+  const bumpMap = markSharedTex(new THREE.CanvasTexture(roughCanvas));
   bumpMap.wrapS = THREE.RepeatWrapping;
   bumpMap.wrapT = THREE.RepeatWrapping;
   bumpMap.repeat.set(2, 2);
-  bumpMap.anisotropy = 8;
+  bumpMap.anisotropy = 4;
   bumpMap.needsUpdate = true;
 
-  return { map, roughnessMap, bumpMap };
+  const pair = { map, roughnessMap, bumpMap };
+  cachedBrushedTitaniumMap.set(baseTintHex, pair);
+  return pair;
 }
 
 /**
@@ -176,6 +199,10 @@ export function createBrushedTitaniumTextures(
  * (prevents flat/plastic look under showroom & racing lights).
  */
 export function createMetallicFlakeRoughnessMap(): THREE.CanvasTexture {
+  if (cachedFlakeRoughnessTex) {
+    return cachedFlakeRoughnessTex;
+  }
+
   const size = 128;
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -195,12 +222,13 @@ export function createMetallicFlakeRoughnessMap(): THREE.CanvasTexture {
       ctx.fillRect(rand() * size, rand() * size, 1.5, 1.5);
     }
   }
-  const tex = new THREE.CanvasTexture(canvas);
+  const tex = markSharedTex(new THREE.CanvasTexture(canvas));
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(6, 6);
   tex.anisotropy = 4;
   tex.needsUpdate = true;
+  cachedFlakeRoughnessTex = tex;
   return tex;
 }
 
@@ -208,6 +236,10 @@ export function createMetallicFlakeRoughnessMap(): THREE.CanvasTexture {
  * Generates a radial cross-drilled & slotted metallic carbon-ceramic brake rotor texture.
  */
 export function createSlottedBrakeRotorTexture(): THREE.CanvasTexture {
+  if (cachedSlottedRotorTex) {
+    return cachedSlottedRotorTex;
+  }
+
   const size = 256;
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -250,10 +282,11 @@ export function createSlottedBrakeRotorTexture(): THREE.CanvasTexture {
       ctx.restore();
     }
   }
-  const tex = new THREE.CanvasTexture(canvas);
+  const tex = markSharedTex(new THREE.CanvasTexture(canvas));
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
+  tex.anisotropy = 4;
   tex.needsUpdate = true;
+  cachedSlottedRotorTex = tex;
   return tex;
 }
 
@@ -262,6 +295,10 @@ export function createSlottedBrakeRotorTexture(): THREE.CanvasTexture {
  * without sharp rectangular edges on glossy showroom or night highway floors.
  */
 export function createUnderglowPoolTexture(): THREE.CanvasTexture {
+  if (cachedUnderglowPoolTex) {
+    return cachedUnderglowPoolTex;
+  }
+
   const w = 128;
   const h = 256;
   const canvas = document.createElement('canvas');
@@ -284,9 +321,10 @@ export function createUnderglowPoolTexture(): THREE.CanvasTexture {
     ctx.fill();
     ctx.restore();
   }
-  const tex = new THREE.CanvasTexture(canvas);
+  const tex = markSharedTex(new THREE.CanvasTexture(canvas));
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
+  cachedUnderglowPoolTex = tex;
   return tex;
 }
 

@@ -571,15 +571,26 @@ export class MotorcyclePhysics {
           ? totalMassKg * Math.min(34, (s.speedMs - normalTopSpeedMs) * 0.45 + 6.5)
           : 0;
 
-      const brakeRampRate = isFlyingBike ? 42 : 15;
+      const brakeRampRate = isFlyingBike ? 42 : 26;
       s.brakeIntensity +=
         (targetBrake - s.brakeIntensity) * (1 - Math.exp(-brakeRampRate * subDt));
+
+      let effectiveStandardDecelMs2 = this.perf.brakeDecelMs2;
+      if (!isFlyingBike && targetBrake > 0.02) {
+        const highSpeedBrakeAssist = 1 + Math.min(0.14, (s.speedMs / 95) * 0.14);
+        const tractionCapMs2 =
+          GRAVITY * 1.92 * this.perf.gripMultiplier * wetGripFactor;
+        effectiveStandardDecelMs2 = Math.min(
+          tractionCapMs2,
+          effectiveStandardDecelMs2 * highSpeedBrakeAssist,
+        );
+      }
 
       let brakeForce =
         speedDir !== 0
           ? speedDir *
             totalMassKg *
-            this.perf.brakeDecelMs2 *
+            effectiveStandardDecelMs2 *
             wetGripFactor *
             s.brakeIntensity
           : 0;
@@ -759,12 +770,19 @@ export class MotorcyclePhysics {
         } else if (
           s.gear > 1 &&
           ((isFlyingBike && targetBrake > 0.2 && s.speedMs < gearMaxSpeedMs * 0.72) ||
+            (!isFlyingBike &&
+              targetBrake > 0.25 &&
+              s.rpm < this.spec.redlineRpm * 0.52 &&
+              s.speedMs < gearMaxSpeedMs * 0.62) ||
             (s.rpm < this.spec.redlineRpm * 0.44 && s.speedMs < gearMaxSpeedMs * 0.56))
         ) {
           s.gear -= 1;
           s.shiftCooldown =
-            (isFlyingBike && targetBrake > 0.2 ? 0.03 : ap.shiftCooldownSec * 1.1) *
-            this.perf.shiftCooldownScale;
+            (isFlyingBike && targetBrake > 0.2
+              ? 0.03
+              : !isFlyingBike && targetBrake > 0.25
+                ? 0.045
+                : ap.shiftCooldownSec * 1.1) * this.perf.shiftCooldownScale;
           s.rpm = Math.min(this.spec.redlineRpm * 0.85, s.rpm * 1.26);
           shiftedDown = true;
         }
@@ -805,7 +823,9 @@ export class MotorcyclePhysics {
         ? 5.6
         : isFlyingBike && targetBrake > 0.05
           ? 16.0
-          : 7.8;
+          : !isFlyingBike && targetBrake > 0.05
+            ? 12.5
+            : 7.8;
     const prevWheelieDeg = this.prevWheelieAngleDeg;
     s.wheelieAngleDeg +=
       (targetWheelieDeg - s.wheelieAngleDeg) *
@@ -904,7 +924,7 @@ export class MotorcyclePhysics {
     // so suspension dives smoothly without violent bottoming, rebound, or tire penetration.
     const suspAccelMs2 = isFlyingBike
       ? Math.max(-13.8, Math.min(18.5, this.smoothedLongAccel))
-      : this.smoothedLongAccel;
+      : Math.max(-15.0, Math.min(20.0, this.smoothedLongAccel));
     const loadTransferN =
       (totalMassKg * suspAccelMs2 * comHeightM) / wheelbaseM;
 

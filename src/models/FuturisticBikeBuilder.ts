@@ -10,6 +10,7 @@ import {
   buildWheelAssembly,
   createLoftedSurface,
   createMotorcycleMaterials,
+  createTireFenderShell,
   getSoftLightHaloTexture,
   type BuiltMotorcycleParts,
   type FlightBikeAnimHandles,
@@ -24,79 +25,8 @@ import {
   createSlottedBrakeRotorTexture,
   createUnderglowPoolTexture,
 } from './PremiumSurfaceMaterials';
-
-interface CockpitTheme {
-  modelLabel: string;
-  accentHex: string;
-  secondaryHex: string;
-  maxSpeedLabel: string;
-  nosSpeedLabel: string;
-}
-
-function createFuturisticCockpitTexture(theme: CockpitTheme): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 256;
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    ctx.fillStyle = '#050811';
-    ctx.fillRect(0, 0, 512, 256);
-
-    ctx.strokeStyle = `${theme.accentHex}26`;
-    ctx.lineWidth = 1.5;
-    for (let x = 0; x <= 512; x += 32) {
-      ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, 256);
-      ctx.stroke();
-    }
-    for (let y = 0; y <= 256; y += 32) {
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(512, y);
-      ctx.stroke();
-    }
-
-    ctx.strokeStyle = theme.accentHex;
-    ctx.lineWidth = 4;
-    ctx.strokeRect(10, 10, 492, 236);
-
-    ctx.beginPath();
-    ctx.arc(256, 152, 86, Math.PI * 1.08, Math.PI * 1.92);
-    ctx.strokeStyle = theme.secondaryHex;
-    ctx.lineWidth = 8;
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.arc(256, 152, 74, Math.PI * 1.15, Math.PI * 1.82);
-    ctx.strokeStyle = theme.accentHex;
-    ctx.lineWidth = 5;
-    ctx.stroke();
-
-    ctx.fillStyle = theme.accentHex;
-    ctx.font = 'bold 20px monospace';
-    ctx.textAlign = 'center';
-    ctx.fillText(theme.modelLabel, 256, 42);
-
-    ctx.fillStyle = '#F8FAFC';
-    ctx.font = 'bold 54px monospace';
-    ctx.fillText('8-SPD', 256, 154);
-
-    ctx.fillStyle = theme.accentHex;
-    ctx.font = 'bold 18px monospace';
-    ctx.fillText(`CRUISE ${theme.maxSpeedLabel} · NOS ${theme.nosSpeedLabel}`, 256, 214);
-
-    ctx.fillStyle = theme.accentHex;
-    for (let i = 0; i < 6; i += 1) {
-      ctx.fillRect(28, 72 + i * 24, 54 - i * 4, 14);
-      ctx.fillRect(430 + i * 4, 72 + i * 24, 54 - i * 4, 14);
-    }
-  }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
-}
+import { attachBikeDashboard } from './DigitalDashboardSystem';
+import { attachBikeMirrors } from './RearViewMirrorSystem';
 
 function createPlasmaMaterial(
   hex: string,
@@ -467,6 +397,7 @@ export function buildFuturisticFlyingMotorcycle(
   livery: BikeLivery,
   mode: 'showroom' | 'racing',
   customization?: BikeCustomization,
+  mirrorGlassMaterials?: { left: THREE.Material; right: THREE.Material },
 ): BuiltMotorcycleParts {
   const design = spec.design;
   const mats = createMotorcycleMaterials(livery, design, customization);
@@ -927,27 +858,14 @@ export function buildFuturisticFlyingMotorcycle(
     }
   });
 
-  const cockpitTex = createFuturisticCockpitTexture({
-    modelLabel: spec.model,
-    accentHex: energyHex,
-    secondaryHex: livery.secondaryHex,
-    maxSpeedLabel: `${spec.topSpeedKmh} KM/H`,
-    nosSpeedLabel: `${spec.nosTopSpeedKmh ?? spec.topSpeedKmh * 2} KM/H`,
+  // Unique futuristic live digital LED speedometer, gear & flight telemetry console
+  const dashboard = attachBikeDashboard({
+    steeringPivot,
+    spec,
+    livery,
+    customization,
+    darkAlloyMat: mats.darkAlloy,
   });
-  const dashShell = new THREE.Mesh(
-    new THREE.BoxGeometry(0.185, 0.092, 0.016),
-    mats.darkAlloy,
-  );
-  dashShell.position.set(0, 0.082, -0.098);
-  dashShell.rotation.x = -0.58;
-  steeringPivot.add(dashShell);
-
-  const dashScreen = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.168, 0.078),
-    new THREE.MeshBasicMaterial({ map: cockpitTex }),
-  );
-  dashScreen.position.set(0, 0, 0.01);
-  dashShell.add(dashScreen);
 
   // --- SOLID INTERNAL FRAME, POWERTRAIN BLOCK & SWINGARM ---
   const engineBlock = new THREE.Mesh(
@@ -1050,20 +968,20 @@ export function buildFuturisticFlyingMotorcycle(
   rearSwingarmPivot.add(rearBrakePulseArc);
   brakePulseMeshes.push(rearBrakePulseArc);
 
-  // Compact aerodynamic rear tire hugger
-  const rearHugger = new THREE.Mesh(
-    createLoftedSurface(
-      [
-        { z: pivotZ + 0.14, yBottom: 0.42, yTop: 0.48, halfWidth: design.rearTireWidthM * 0.5 },
-        { z: rearZ - 0.04, yBottom: rearRadius * 2 - 0.01, yTop: rearRadius * 2 + 0.028, halfWidth: design.rearTireWidthM * 0.52 },
-        { z: rearZ + 0.12, yBottom: rearRadius * 2 - 0.04, yTop: rearRadius * 2 - 0.005, halfWidth: design.rearTireWidthM * 0.48 },
-      ],
-      14,
-      { frontDomeDepth: 0.01, rearDomeDepth: 0.01 },
-    ),
-    mats.carbon,
+  // Compact aerodynamic rear tire hugger mounted on rearSwingarmPivot so suspension squat keeps exact radial tire clearance
+  const rearHuggerGeo = createTireFenderShell(
+    rearRadius + 0.025,
+    design.rearTireWidthM * 0.54,
+    -1.2,
+    0.36,
+    0.036,
   );
-  bikeBody.add(rearHugger);
+  rearHuggerGeo.computeBoundingSphere();
+  const rearHugger = new THREE.Mesh(rearHuggerGeo, mats.carbonDouble);
+  rearHugger.name = 'RearTireMudguard';
+  rearHugger.castShadow = true;
+  rearHugger.position.set(0, rearRadius - pivotY, swingLen);
+  rearSwingarmPivot.add(rearHugger);
 
   // Ergonomic sculpted black racing saddle (exact standard Rider IK height & reach)
   const seatMesh = new THREE.Mesh(
@@ -2353,25 +2271,11 @@ export function buildFuturisticFlyingMotorcycle(
   cameraChaseAnchor.position.set(0, 1.48, 3.45);
   bikeBody.add(cameraChaseAnchor);
 
-  let headlightBeam: THREE.SpotLight | null = null;
-  const beamColor = new THREE.Color(
-    customization?.headlightColorHex || lightingAudioConfig.headlight.defaultLensHex,
-  );
-  if (mode === 'racing') {
-    const low = lightingAudioConfig.headlight.lowBeam;
-    headlightBeam = new THREE.SpotLight(
-      beamColor,
-      low.intensity,
-      low.distance,
-      low.angle,
-      low.penumbra,
-      1.25,
-    );
-    headlightBeam.position.set(0, 0.72, noseTipZ - 0.03);
-    headlightBeam.target.position.set(0, low.targetY, noseTipZ - 0.03 + low.targetZ);
-    bikeBody.add(headlightBeam);
-    bikeBody.add(headlightBeam.target);
-  }
+  const headlightBeam: THREE.SpotLight | null = null;
+  const headlightMount = new THREE.Object3D();
+  headlightMount.name = 'HeadlightMountAnchor';
+  headlightMount.position.set(0, 0.72, noseTipZ - 0.03);
+  bikeBody.add(headlightMount);
 
   // Nitrous Plasma Afterburner Flame Group positioned right at compact tail vent
   const nitroFlameGroup = new THREE.Group();
@@ -2454,6 +2358,22 @@ export function buildFuturisticFlyingMotorcycle(
     shadowMesh,
   };
 
+  const mirrors = attachBikeMirrors({
+    spec,
+    livery,
+    customization,
+    bikeBody,
+    steeringPivot,
+    steeringHeadZ,
+    steeringHeadY,
+    maxFairingW: isOmega ? 0.23 : isTitan ? 0.22 : 0.205,
+    barLocalY,
+    barLocalZ,
+    mats,
+    glassMaterialLeft: mirrorGlassMaterials?.left,
+    glassMaterialRight: mirrorGlassMaterials?.right,
+  });
+
   return {
     root,
     leanPivot,
@@ -2471,6 +2391,7 @@ export function buildFuturisticFlyingMotorcycle(
     leftFootpegAnchor,
     rightFootpegAnchor,
     cameraChaseAnchor,
+    headlightMount,
     headlightBeam,
     headlightGlowMeshes,
     taillightGlowMesh,
@@ -2482,6 +2403,8 @@ export function buildFuturisticFlyingMotorcycle(
     underglowMesh,
     shadowMesh,
     flightAnimHandles,
+    dashboard,
+    mirrors,
     materials: mats,
     kinematics,
     lightingAudioConfig,

@@ -149,7 +149,6 @@ export class RiderModelManager {
     livery: BikeLivery,
     suitColorHex?: string | null,
   ): void {
-    this.unmount();
     this.bikeRig = bikeRig;
     this.posture.tuckAmount = 0;
     this.posture.bodyShiftX = 0;
@@ -158,6 +157,17 @@ export class RiderModelManager {
     this.posture.headStabilizeZ = 0;
 
     const accentColor = suitColorHex || livery.primaryHex;
+
+    // Fast path: reuse existing articulated rider rig without rebuilding ~25 meshes/materials
+    if (this.riderRoot && this.pelvisGroup && this.torsoGroup && this.helmetGroup) {
+      this.setSuitColor(accentColor);
+      this.riderRoot.visible = true;
+      if (this.riderRoot.parent !== bikeRig.bikeBody) {
+        bikeRig.bikeBody.add(this.riderRoot);
+      }
+      this.updatePosture(0.016, 0, 0, 0, 0);
+      return;
+    }
 
     const suitPrimary = new THREE.MeshStandardMaterial({
       color: 0x161922,
@@ -209,6 +219,7 @@ export class RiderModelManager {
     // Rider root mounted directly in bikeBody coordinate space so IK operates in unified bike space
     const riderRoot = new THREE.Group();
     riderRoot.name = 'HumanSuperbikeRider';
+    riderRoot.userData.__managedByRider = true;
     bikeRig.bikeBody.add(riderRoot);
     this.riderRoot = riderRoot;
 
@@ -1311,24 +1322,50 @@ export class RiderModelManager {
     }
   }
 
+  public getRiderRoot(): THREE.Object3D | null {
+    return this.riderRoot;
+  }
+
   public unmount(): void {
     if (!this.riderRoot) return;
     this.riderRoot.parent?.remove(this.riderRoot);
-    this.riderRoot.traverse((obj) => {
-      if ((obj as THREE.Mesh).isMesh) {
-        const mesh = obj as THREE.Mesh;
-        mesh.geometry?.dispose();
-        if (Array.isArray(mesh.material)) {
-          mesh.material.forEach((m) => m.dispose());
-        } else {
-          mesh.material?.dispose();
+    this.bikeRig = null;
+  }
+
+  public dispose(): void {
+    if (this.riderRoot) {
+      this.riderRoot.parent?.remove(this.riderRoot);
+      const disposedGeo = new Set<THREE.BufferGeometry>();
+      const disposedMat = new Set<THREE.Material>();
+      this.riderRoot.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const mesh = obj as THREE.Mesh;
+          if (mesh.geometry && !disposedGeo.has(mesh.geometry)) {
+            disposedGeo.add(mesh.geometry);
+            mesh.geometry.dispose();
+          }
+          if (Array.isArray(mesh.material)) {
+            mesh.material.forEach((m) => {
+              if (!disposedMat.has(m)) {
+                disposedMat.add(m);
+                m.dispose();
+              }
+            });
+          } else if (mesh.material && !disposedMat.has(mesh.material)) {
+            disposedMat.add(mesh.material);
+            mesh.material.dispose();
+          }
         }
-      }
-    });
+      });
+    }
     this.riderRoot = null;
     this.pelvisGroup = null;
     this.torsoGroup = null;
     this.helmetGroup = null;
+    this.leftShoulderSocket = null;
+    this.rightShoulderSocket = null;
+    this.leftHipSocket = null;
+    this.rightHipSocket = null;
     this.leftArm = null;
     this.rightArm = null;
     this.leftLeg = null;
@@ -1336,9 +1373,5 @@ export class RiderModelManager {
     this.bikeRig = null;
     this.suitAccentMat = null;
     this.helmetStripeMat = null;
-  }
-
-  public dispose(): void {
-    this.unmount();
   }
 }

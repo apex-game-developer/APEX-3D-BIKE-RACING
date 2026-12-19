@@ -22,6 +22,14 @@ import {
   type SideStandAnimHandle,
 } from './BikeBrandingAndStandBuilder';
 import { buildSculptedTireMesh } from './TireDesignSystem';
+import {
+  attachBikeDashboard,
+  type DashboardHandle,
+} from './DigitalDashboardSystem';
+import {
+  attachBikeMirrors,
+  type MirrorAssemblyHandle,
+} from './RearViewMirrorSystem';
 
 export interface LoftStation {
   z: number;
@@ -253,7 +261,7 @@ function createParametricShell(
 /**
  * Builds a sleek, curved wheel-hugging mudguard/fender centered around a tire axle at (0,0,0).
  */
-function createTireFenderShell(
+export function createTireFenderShell(
   radius: number,
   halfWidth: number,
   startAngle: number,
@@ -325,6 +333,7 @@ export function getSoftLightHaloTexture(): THREE.CanvasTexture {
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.userData.__cachedSharedTex = true;
   cachedLightHaloTex = tex;
   return tex;
 }
@@ -354,6 +363,7 @@ function getBikeContactShadowTexture(): THREE.CanvasTexture {
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.userData.__cachedSharedTex = true;
   cachedContactShadowTex = tex;
   return tex;
 }
@@ -1117,47 +1127,6 @@ function buildUnifiedBodywork(
       out.set(s * halfW, spineY - domeDrop, z);
     });
     group.add(new THREE.Mesh(screenGeo, mats.windscreen));
-
-    // 6. Properly Anchored Stalk-Mounted Aerodynamic Mirrors (rooted directly in upper fairing shoulders!)
-    [-1, 1].forEach((side) => {
-      const stalkCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(side * (maxFairingW * 0.68), 0.90, m.steeringHeadZ - 0.10),
-        new THREE.Vector3(side * (maxFairingW * 1.12), 1.01, m.steeringHeadZ - 0.11),
-        new THREE.Vector3(side * (maxFairingW * 1.48), 1.045, m.steeringHeadZ - 0.10),
-      ]);
-      group.add(
-        new THREE.Mesh(
-          new THREE.TubeGeometry(stalkCurve, 8, 0.0075, 6, false),
-          mats.darkAlloy,
-        ),
-      );
-
-      const pod = new THREE.Mesh(
-        new THREE.SphereGeometry(0.044, 12, 10),
-        mats.carbon,
-      );
-      pod.scale.set(1.4, 0.62, 0.42);
-      pod.position.set(
-        side * (maxFairingW * 1.56),
-        1.048,
-        m.steeringHeadZ - 0.095,
-      );
-      pod.rotation.y = side * -0.22;
-      group.add(pod);
-
-      const glass = new THREE.Mesh(
-        new THREE.CircleGeometry(0.032, 12),
-        mats.mirrorGlass,
-      );
-      glass.scale.set(1.32, 0.6, 1);
-      glass.position.set(
-        side * (maxFairingW * 1.56),
-        1.048,
-        m.steeringHeadZ - 0.075,
-      );
-      glass.rotation.y = side * -0.22;
-      group.add(glass);
-    });
   }
 
   // 7. Continuous Mid-Chassis Side Infill Panels (physically connects Tank + Frame + Seat + Tail with ZERO gaps!)
@@ -2281,6 +2250,7 @@ export interface BuiltMotorcycleParts {
   leftFootpegAnchor: THREE.Object3D;
   rightFootpegAnchor: THREE.Object3D;
   cameraChaseAnchor: THREE.Object3D;
+  headlightMount: THREE.Object3D;
   headlightBeam: THREE.SpotLight | null;
   headlightGlowMeshes: THREE.Mesh[];
   taillightGlowMesh: THREE.Mesh;
@@ -2294,6 +2264,8 @@ export interface BuiltMotorcycleParts {
   flightAnimHandles?: FlightBikeAnimHandles;
   sideStand?: SideStandAnimHandle;
   brandingGroup?: THREE.Group;
+  dashboard?: DashboardHandle;
+  mirrors?: MirrorAssemblyHandle;
   materials: MotorcycleMaterialSet;
   kinematics: MotorcycleKinematicsMetrics;
   lightingAudioConfig: BikeLightingAudioConfig;
@@ -2310,6 +2282,7 @@ export function buildDetailedMotorcycle(
   livery: BikeLivery,
   mode: 'showroom' | 'racing',
   customization?: BikeCustomization,
+  mirrorGlassMaterials?: { left: THREE.Material; right: THREE.Material },
 ): BuiltMotorcycleParts {
   if (spec.isFlyingBike) {
     const flyingParts = buildFuturisticFlyingMotorcycle(
@@ -2317,6 +2290,7 @@ export function buildDetailedMotorcycle(
       livery,
       mode,
       customization,
+      mirrorGlassMaterials,
     );
     const attached = attachBikeBrandingAndStand(
       flyingParts,
@@ -2544,15 +2518,14 @@ export function buildDetailedMotorcycle(
     }
   });
 
-  // Compact TFT digital dash cluster behind windscreen
-  const dashBody = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.056, 0.064, 0.022, 6),
-    mats.darkAlloy,
-  );
-  dashBody.scale.set(1.45, 1, 0.8);
-  dashBody.position.set(0, 0.065, -0.095);
-  dashBody.rotation.x = 0.65;
-  steeringPivot.add(dashBody);
+  // Unique live digital LED speedometer & gear cluster mounted behind windscreen
+  const dashboard = attachBikeDashboard({
+    steeringPivot,
+    spec,
+    livery,
+    customization,
+    darkAlloyMat: mats.darkAlloy,
+  });
 
   // --- UNIFIED CONNECTED BODYWORK, TANK, TAIL, ENGINE, FRAME, SUSPENSION, EXHAUST ---
   const lightingAudioConfig = getBikeLightingAudioConfig(spec);
@@ -2669,27 +2642,13 @@ export function buildDetailedMotorcycle(
   cameraChaseAnchor.position.set(0, 1.48, 3.45);
   bikeBody.add(cameraChaseAnchor);
 
-  // Dynamic headlight beam projection on the expressway (driven by centralized per-bike config)
-  let headlightBeam: THREE.SpotLight | null = null;
-  const beamColor = new THREE.Color(
-    customization?.headlightColorHex || lightingAudioConfig.headlight.defaultLensHex,
-  );
-  if (mode === 'racing') {
-    const low = lightingAudioConfig.headlight.lowBeam;
-    headlightBeam = new THREE.SpotLight(
-      beamColor,
-      low.intensity,
-      low.distance,
-      low.angle,
-      low.penumbra,
-      1.25,
-    );
-    const beamZ = isNakedFairing ? steeringHeadZ - 0.28 : noseTipZ - 0.04;
-    headlightBeam.position.set(0, 0.75, beamZ);
-    headlightBeam.target.position.set(0, low.targetY, beamZ + low.targetZ);
-    bikeBody.add(headlightBeam);
-    bikeBody.add(headlightBeam.target);
-  }
+  // Headlight optical mount anchor (driven by a single persistent scene SpotLight to avoid shader recompilation)
+  const headlightBeam: THREE.SpotLight | null = null;
+  const headlightMount = new THREE.Object3D();
+  headlightMount.name = 'HeadlightMountAnchor';
+  const beamZ = isNakedFairing ? steeringHeadZ - 0.28 : noseTipZ - 0.04;
+  headlightMount.position.set(0, 0.75, beamZ);
+  bikeBody.add(headlightMount);
 
   // Optional Nitrous Afterburner Exhaust Flame VFX (mounted cleanly behind exhaust outlet)
   const nitroFlameGroup = new THREE.Group();
@@ -2762,6 +2721,22 @@ export function buildDetailedMotorcycle(
     forkLength,
   };
 
+  const mirrors = attachBikeMirrors({
+    spec,
+    livery,
+    customization,
+    bikeBody,
+    steeringPivot,
+    steeringHeadZ,
+    steeringHeadY,
+    maxFairingW: maxFairingHalfW,
+    barLocalY,
+    barLocalZ,
+    mats,
+    glassMaterialLeft: mirrorGlassMaterials?.left,
+    glassMaterialRight: mirrorGlassMaterials?.right,
+  });
+
   const standardParts: BuiltMotorcycleParts = {
     root,
     leanPivot,
@@ -2779,6 +2754,7 @@ export function buildDetailedMotorcycle(
     leftFootpegAnchor,
     rightFootpegAnchor,
     cameraChaseAnchor,
+    headlightMount,
     headlightBeam,
     headlightGlowMeshes: headlightBuild.glowMeshes,
     taillightGlowMesh: tailBuild.taillightGlowMesh,
@@ -2789,6 +2765,8 @@ export function buildDetailedMotorcycle(
     nitroFlameGroup,
     underglowMesh,
     shadowMesh,
+    dashboard,
+    mirrors,
     materials: mats,
     kinematics,
     lightingAudioConfig,

@@ -6,6 +6,7 @@ import {
   CloudFog,
   CloudRain,
   Compass,
+  Cpu,
   Crown,
   Droplets,
   Flame,
@@ -61,6 +62,7 @@ interface MainMenuProps {
   onOpenProfile: () => void;
   onOpenPoliceChase: () => void;
   onOpenMissions: (tab?: 'missions' | 'daily' | 'achievements') => void;
+  onOpenGarageHQ: () => void;
   onOpenCareer: () => void;
   onOpenShowroom: (tab?: 'catalog' | 'liveries' | 'customize' | 'upgrades') => void;
   onOpenSettings: () => void;
@@ -68,6 +70,8 @@ interface MainMenuProps {
   onChangeEnvironment: (envId: EnvironmentId) => void;
   onChangeTimeOfDay: (time: TimeOfDay) => void;
   onChangeWeather: (weather: WeatherMode) => void;
+  authPhotoUrl?: string | null;
+  isCloudSynced?: boolean;
 }
 
 const TIME_OPTIONS: { id: TimeOfDay; label: string }[] = [
@@ -118,6 +122,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   onOpenProfile,
   onOpenPoliceChase,
   onOpenMissions,
+  onOpenGarageHQ,
   onOpenCareer,
   onOpenShowroom,
   onOpenSettings,
@@ -125,6 +130,8 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   onChangeEnvironment,
   onChangeTimeOfDay,
   onChangeWeather,
+  authPhotoUrl = null,
+  isCloudSynced = false,
 }) => {
   const [worldDrawerOpen, setWorldDrawerOpen] = useState(false);
   const layout = useResponsiveHudLayout();
@@ -239,7 +246,20 @@ export const MainMenu: React.FC<MainMenuProps> = ({
               isCompactHeight ? 'h-8 px-2.5 text-[11px]' : 'h-9 px-3 text-xs'
             }`}
           >
-            <User className="h-3.5 w-3.5 text-[#38BDF8] shrink-0" />
+            {authPhotoUrl ? (
+              <img
+                src={authPhotoUrl}
+                alt="Account"
+                referrerPolicy="no-referrer"
+                className="h-4 w-4 rounded-full border border-[#38BDF8]/60 object-cover shrink-0"
+              />
+            ) : (
+              <User
+                className={`h-3.5 w-3.5 shrink-0 ${
+                  isCloudSynced ? 'text-emerald-400' : 'text-[#38BDF8]'
+                }`}
+              />
+            )}
             <span className="max-w-[92px] truncate font-semibold text-white">
               {saveData.riderName}
             </span>
@@ -596,13 +616,22 @@ export const MainMenu: React.FC<MainMenuProps> = ({
           })}
         </div>
 
-        {/* D. Bottom 6-Item Navigation Bar (clean horizontal scroll on narrow landscape, 6-col grid on tablet/desktop) */}
+        {/* D. Bottom 7-Item Navigation Bar (clean horizontal scroll on narrow landscape, 7-col grid on tablet/desktop) */}
         <nav
           aria-label="Primary game navigation"
-          className="hud-glass-panel flex items-center gap-1 overflow-x-auto rounded-lg p-1 md:grid md:grid-cols-6"
+          className="hud-glass-panel flex items-center gap-1 overflow-x-auto rounded-lg p-1 md:grid md:grid-cols-7"
         >
           {(
             [
+              {
+                id: 'garage-hq',
+                label: 'Garage HQ',
+                shortLabel: 'HQ',
+                icon: <Cpu className="h-3.5 w-3.5 shrink-0" />,
+                onClick: onOpenGarageHQ,
+                accent: false,
+                badge: 'AIE' as string | null,
+              },
               {
                 id: 'garage',
                 label: 'Garage',

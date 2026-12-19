@@ -1,10 +1,12 @@
 export type AppScreen =
   | 'loading'
+  | 'auth'
   | 'menu'
   | 'modes'
   | 'showroom'
   | 'career'
   | 'missions'
+  | 'garage-hq'
   | 'police-chase'
   | 'racing';
 
@@ -540,6 +542,7 @@ export interface TelemetrySnapshot {
   rpm: number;
   redlineRpm: number;
   gear: number;
+  isNeutral?: boolean;
   maxGears: number;
   leanAngleDeg: number;
   pitchAngleDeg: number;

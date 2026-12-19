@@ -1,18 +1,17 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import {
+  TrafficVehicleBuilder,
+  type RotatingWheelHandle,
+  type TrafficArchetype,
+} from './TrafficVehicleBuilder';
 
-export type VehicleArchetype =
-  | 'sedan'
-  | 'coupe'
-  | 'suv'
-  | 'sports-car'
-  | 'delivery-van'
-  | 'bus'
-  | 'truck';
+export type VehicleArchetype = TrafficArchetype;
 
 interface TrafficVehicleInstance {
   group: THREE.Group;
   archetype: VehicleArchetype;
+  plateNumber: string;
+  plateTextures: THREE.CanvasTexture[];
   laneIndex: number;
   targetLaneIndex: number;
   laneChangeCooldown: number;
@@ -22,12 +21,17 @@ interface TrafficVehicleInstance {
   baseSpeedMs: number;
   widthM: number;
   lengthM: number;
+  heightM: number;
   nearMissAwarded: boolean;
   overtakeAwarded: boolean;
   collisionCooldown: number;
   active: boolean;
-  leftBlinkerMesh: THREE.Mesh;
-  rightBlinkerMesh: THREE.Mesh;
+  wheels: RotatingWheelHandle[];
+  brakeMeshes: THREE.Mesh[];
+  isBraking: boolean;
+  brakeHoldTimer: number;
+  leftBlinkerMeshes: THREE.Mesh[];
+  rightBlinkerMeshes: THREE.Mesh[];
   leftBlinkerOn: boolean;
   rightBlinkerOn: boolean;
   shadowCasterMeshes: THREE.Mesh[];
@@ -50,105 +54,13 @@ export interface TrafficObstacle {
   speedMs: number;
 }
 
-type MaterialSlot =
-  | 'body'
-  | 'glass'
-  | 'trim'
-  | 'tire'
-  | 'rim'
-  | 'headlight'
-  | 'taillight'
-  | 'shadow'
-  | 'stripe'
-  | 'cargo';
-
-interface ArchetypeBlueprint {
-  widthM: number;
-  lengthM: number;
-  blinkerGeo: THREE.BufferGeometry;
-  blinkerX: number;
-  blinkerY: number;
-  blinkerZ: number;
-  parts: {
-    geo: THREE.BufferGeometry;
-    slot: MaterialSlot;
-    castShadow?: boolean;
-    receiveShadow?: boolean;
-  }[];
-}
-
 // 4 highway lanes (centered across 21m road deck)
 const LANE_CENTERS_X = [-6.9, -2.35, 2.35, 6.9];
 
-const VEHICLE_COLORS = [
-  0x263242, // Slate Metallic
-  0x9ca3af, // Titanium Silver
-  0x181c24, // Obsidian Black
-  0x991b1b, // Deep Burgundy
-  0x1e3a5f, // Midnight Blue
-  0xd1d5db, // Pearl White
-  0x475569, // Graphite
-];
-
-const SPORTS_COLORS = [
-  0xdc2626, // Racing Red
-  0xf59e0b, // Solar Yellow
-  0x2563eb, // Cobalt Blue
-  0x10b981, // Emerald
-  0xea580c, // Track Orange
-];
-
-const BUS_COLORS = [0x1d4ed8, 0x0f766e, 0xd97706];
-const TRUCK_CAB_COLORS = [0x991b1b, 0x1e3a5f, 0x334155, 0x0f766e];
-const DELIVERY_VAN_COLORS = [0xe2e8f0, 0xf8fafc, 0xfde68a, 0xbfdbfe];
-
-function bakeBox(
-  w: number,
-  h: number,
-  d: number,
-  x: number,
-  y: number,
-  z: number,
-): THREE.BufferGeometry {
-  const geo = new THREE.BoxGeometry(w, h, d);
-  if (x !== 0 || y !== 0 || z !== 0) {
-    geo.translate(x, y, z);
-  }
-  return geo;
-}
-
-function mergeSlotGeos(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
-  if (geos.length === 1) return geos[0];
-  const merged = mergeGeometries(geos, false);
-  for (let i = 0; i < geos.length; i += 1) {
-    geos[i].dispose();
-  }
-  return merged;
-}
-
 export class TrafficSystem {
   public readonly group = new THREE.Group();
+  private readonly builder = new TrafficVehicleBuilder();
   private vehicles: TrafficVehicleInstance[] = [];
-  private sharedMaterials: THREE.Material[] = [];
-  private sharedGeometries: THREE.BufferGeometry[] = [];
-  private headlightMaterials: THREE.MeshStandardMaterial[] = [];
-  private taillightMaterials: THREE.MeshStandardMaterial[] = [];
-  private contactShadowTexture: THREE.CanvasTexture;
-
-  // Shared material library (cuts ~240 per-vehicle materials -> ~16 total)
-  private glassMat!: THREE.MeshStandardMaterial;
-  private trimMat!: THREE.MeshStandardMaterial;
-  private tireMat!: THREE.MeshStandardMaterial;
-  private rimMat!: THREE.MeshStandardMaterial;
-  private headlightMat!: THREE.MeshStandardMaterial;
-  private taillightMat!: THREE.MeshStandardMaterial;
-  private shadowMat!: THREE.MeshBasicMaterial;
-  private stripeMat!: THREE.MeshStandardMaterial;
-  private cargoMat!: THREE.MeshStandardMaterial;
-  private blinkerOffMat!: THREE.MeshStandardMaterial;
-  private blinkerOnMat!: THREE.MeshStandardMaterial;
-  private bodyMatCache = new Map<string, THREE.MeshStandardMaterial>();
-  private blueprintCache = new Map<VehicleArchetype, ArchetypeBlueprint>();
 
   // Pre-allocated scratch structures (zero per-frame GC)
   private readonly _interactionResult: TrafficInteractionResult = {
@@ -168,588 +80,7 @@ export class TrafficSystem {
 
   constructor(vehicleCount = 24) {
     this.group.name = 'TrafficVehiclePool';
-    this.contactShadowTexture = this.createContactShadowTexture();
-    this.initSharedMaterials();
     this.initPool(vehicleCount);
-  }
-
-  private initSharedMaterials(): void {
-    this.glassMat = new THREE.MeshStandardMaterial({
-      color: 0x0b1018,
-      roughness: 0.08,
-      metalness: 0.92,
-    });
-    this.trimMat = new THREE.MeshStandardMaterial({
-      color: 0x12151c,
-      roughness: 0.78,
-      metalness: 0.18,
-    });
-    this.tireMat = new THREE.MeshStandardMaterial({
-      color: 0x111318,
-      roughness: 0.88,
-      metalness: 0.06,
-    });
-    this.rimMat = new THREE.MeshStandardMaterial({
-      color: 0xb8c2d1,
-      roughness: 0.25,
-      metalness: 0.88,
-    });
-    this.headlightMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      emissive: 0xe6f2ff,
-      emissiveIntensity: 3.1,
-      roughness: 0.1,
-    });
-    this.taillightMat = new THREE.MeshStandardMaterial({
-      color: 0xff1e38,
-      emissive: 0xef4444,
-      emissiveIntensity: 3.2,
-      roughness: 0.15,
-    });
-    this.shadowMat = new THREE.MeshBasicMaterial({
-      map: this.contactShadowTexture,
-      transparent: true,
-      depthWrite: false,
-      opacity: 0.58,
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -2,
-    });
-    this.stripeMat = new THREE.MeshStandardMaterial({
-      color: 0x2563eb,
-      roughness: 0.34,
-      metalness: 0.45,
-    });
-    this.cargoMat = new THREE.MeshStandardMaterial({
-      color: 0xdbe2eb,
-      roughness: 0.48,
-      metalness: 0.32,
-    });
-    this.blinkerOffMat = new THREE.MeshStandardMaterial({
-      color: 0x451a03,
-      emissive: 0xf59e0b,
-      emissiveIntensity: 0,
-      roughness: 0.2,
-    });
-    this.blinkerOnMat = new THREE.MeshStandardMaterial({
-      color: 0x451a03,
-      emissive: 0xf59e0b,
-      emissiveIntensity: 3.8,
-      roughness: 0.2,
-    });
-
-    this.headlightMaterials.push(this.headlightMat);
-    this.taillightMaterials.push(this.taillightMat);
-    this.sharedMaterials.push(
-      this.glassMat,
-      this.trimMat,
-      this.tireMat,
-      this.rimMat,
-      this.headlightMat,
-      this.taillightMat,
-      this.shadowMat,
-      this.stripeMat,
-      this.cargoMat,
-      this.blinkerOffMat,
-      this.blinkerOnMat,
-    );
-  }
-
-  private getBodyMaterial(
-    archetype: VehicleArchetype,
-    paintHex: number,
-  ): THREE.MeshStandardMaterial {
-    const isSports = archetype === 'sports-car';
-    const key = `${isSports ? 'sp' : 'std'}_${paintHex}`;
-    let mat = this.bodyMatCache.get(key);
-    if (!mat) {
-      mat = new THREE.MeshStandardMaterial({
-        color: paintHex,
-        roughness: isSports ? 0.16 : 0.28,
-        metalness: isSports ? 0.78 : 0.65,
-      });
-      this.bodyMatCache.set(key, mat);
-      this.sharedMaterials.push(mat);
-    }
-    return mat;
-  }
-
-  private getSlotMaterial(
-    slot: MaterialSlot,
-    bodyMat: THREE.MeshStandardMaterial,
-  ): THREE.Material {
-    switch (slot) {
-      case 'body':
-        return bodyMat;
-      case 'glass':
-        return this.glassMat;
-      case 'trim':
-        return this.trimMat;
-      case 'tire':
-        return this.tireMat;
-      case 'rim':
-        return this.rimMat;
-      case 'headlight':
-        return this.headlightMat;
-      case 'taillight':
-        return this.taillightMat;
-      case 'shadow':
-        return this.shadowMat;
-      case 'stripe':
-        return this.stripeMat;
-      case 'cargo':
-        return this.cargoMat;
-    }
-  }
-
-  private createContactShadowTexture(): THREE.CanvasTexture {
-    const canvas = document.createElement('canvas');
-    canvas.width = 128;
-    canvas.height = 256;
-    const ctx = canvas.getContext('2d')!;
-    ctx.clearRect(0, 0, 128, 256);
-
-    ctx.save();
-    ctx.translate(64, 128);
-    ctx.scale(1, 2);
-    const grad = ctx.createRadialGradient(0, 0, 8, 0, 0, 56);
-    grad.addColorStop(0, 'rgba(0,0,0,0.68)');
-    grad.addColorStop(0.58, 'rgba(0,0,0,0.28)');
-    grad.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.arc(0, 0, 56, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    return tex;
-  }
-
-  private buildWheelGeometries(
-    wheelRadius: number,
-    tireWidth: number,
-    wheelX: number,
-    zCoords: number[],
-  ): { tiresGeo: THREE.BufferGeometry; rimsGeo: THREE.BufferGeometry } {
-    const tireGeos: THREE.BufferGeometry[] = [];
-    const rimGeos: THREE.BufferGeometry[] = [];
-
-    for (const wz of zCoords) {
-      for (const wx of [-wheelX, wheelX]) {
-        const tireGeo = new THREE.CylinderGeometry(
-          wheelRadius,
-          wheelRadius,
-          tireWidth,
-          14,
-        );
-        tireGeo.rotateZ(Math.PI / 2);
-        tireGeo.translate(wx, wheelRadius, wz);
-        tireGeos.push(tireGeo);
-
-        const rimGeo = new THREE.CylinderGeometry(
-          wheelRadius * 0.62,
-          wheelRadius * 0.62,
-          tireWidth + 0.015,
-          10,
-        );
-        rimGeo.rotateZ(Math.PI / 2);
-        rimGeo.translate(wx, wheelRadius, wz);
-        rimGeos.push(rimGeo);
-      }
-    }
-
-    return {
-      tiresGeo: mergeSlotGeos(tireGeos),
-      rimsGeo: mergeSlotGeos(rimGeos),
-    };
-  }
-
-  private getOrCreateBlueprint(archetype: VehicleArchetype): ArchetypeBlueprint {
-    const existing = this.blueprintCache.get(archetype);
-    if (existing) return existing;
-
-    const parts: ArchetypeBlueprint['parts'] = [];
-    let widthM = 1.88;
-    let lengthM = 4.55;
-    let blinkerY = 0.78;
-
-    const addShadow = (w: number, l: number) => {
-      const sg = new THREE.PlaneGeometry(w, l);
-      sg.rotateX(-Math.PI / 2);
-      sg.translate(0, 0.04, 0);
-      parts.push({ geo: sg, slot: 'shadow' });
-    };
-
-    if (archetype === 'sedan' || archetype === 'coupe' || archetype === 'suv') {
-      const isSuv = archetype === 'suv';
-      const isCoupe = archetype === 'coupe';
-      widthM = isSuv ? 2.02 : 1.88;
-      lengthM = isSuv ? 4.72 : isCoupe ? 4.32 : 4.55;
-      const bodyHeight = isSuv ? 0.78 : isCoupe ? 0.54 : 0.62;
-      const cabinHeight = isSuv ? 0.68 : isCoupe ? 0.44 : 0.52;
-      const cabinLength = isSuv ? 2.75 : isCoupe ? 1.85 : 2.18;
-      blinkerY = 0.78;
-
-      addShadow(widthM * 1.28, lengthM * 1.18);
-
-      const trimGeo = mergeSlotGeos([
-        bakeBox(widthM * 0.98, 0.2, lengthM * 1.01, 0, 0.3, 0),
-        bakeBox(widthM * 0.72, 0.14, 0.1, 0, 0.28, lengthM * 0.5 + 0.02),
-      ]);
-      parts.push({ geo: trimGeo, slot: 'trim' });
-
-      const bodyGeo = mergeSlotGeos([
-        bakeBox(widthM, bodyHeight, lengthM, 0, 0.36 + bodyHeight * 0.5, 0),
-        bakeBox(
-          widthM * 0.78,
-          0.08,
-          cabinLength * 0.86,
-          0,
-          0.36 + bodyHeight + cabinHeight * 0.88,
-          isSuv ? 0.12 : 0.18,
-        ),
-      ]);
-      parts.push({
-        geo: bodyGeo,
-        slot: 'body',
-        castShadow: true,
-        receiveShadow: true,
-      });
-
-      parts.push({
-        geo: bakeBox(
-          widthM * 0.82,
-          cabinHeight,
-          cabinLength,
-          0,
-          0.36 + bodyHeight + cabinHeight * 0.44,
-          isSuv ? 0.12 : 0.18,
-        ),
-        slot: 'glass',
-      });
-
-      parts.push({
-        geo: mergeSlotGeos([
-          bakeBox(0.42, 0.13, 0.08, -widthM * 0.32, 0.56, -lengthM * 0.5 - 0.02),
-          bakeBox(0.42, 0.13, 0.08, widthM * 0.32, 0.56, -lengthM * 0.5 - 0.02),
-        ]),
-        slot: 'headlight',
-      });
-
-      parts.push({
-        geo: bakeBox(widthM * 0.86, 0.11, 0.08, 0, 0.64, lengthM * 0.5 + 0.02),
-        slot: 'taillight',
-      });
-
-      const wheels = this.buildWheelGeometries(
-        isSuv ? 0.38 : 0.33,
-        0.26,
-        widthM * 0.48,
-        [-lengthM * 0.31, lengthM * 0.31],
-      );
-      parts.push({ geo: wheels.tiresGeo, slot: 'tire' });
-      parts.push({ geo: wheels.rimsGeo, slot: 'rim' });
-    } else if (archetype === 'sports-car') {
-      widthM = 2.02;
-      lengthM = 4.46;
-      blinkerY = 0.68;
-
-      addShadow(widthM * 1.28, lengthM * 1.18);
-
-      parts.push({
-        geo: mergeSlotGeos([
-          bakeBox(widthM * 1.02, 0.14, lengthM * 1.03, 0, 0.22, 0),
-          bakeBox(widthM * 0.94, 0.06, 0.28, 0, 0.98, lengthM * 0.44),
-          bakeBox(0.06, 0.28, 0.2, -0.48, 0.82, lengthM * 0.42),
-          bakeBox(0.06, 0.28, 0.2, 0.48, 0.82, lengthM * 0.42),
-        ]),
-        slot: 'trim',
-      });
-
-      parts.push({
-        geo: mergeSlotGeos([
-          bakeBox(widthM, 0.48, lengthM, 0, 0.48, 0),
-          bakeBox(widthM * 0.7, 0.06, 1.25, 0, 1.08, 0.08),
-        ]),
-        slot: 'body',
-        castShadow: true,
-      });
-
-      parts.push({
-        geo: bakeBox(widthM * 0.76, 0.38, 1.72, 0, 0.88, 0.06),
-        slot: 'glass',
-      });
-
-      parts.push({
-        geo: mergeSlotGeos([
-          bakeBox(0.46, 0.09, 0.08, -widthM * 0.34, 0.52, -lengthM * 0.5 - 0.02),
-          bakeBox(0.46, 0.09, 0.08, widthM * 0.34, 0.52, -lengthM * 0.5 - 0.02),
-        ]),
-        slot: 'headlight',
-      });
-
-      parts.push({
-        geo: bakeBox(widthM * 0.9, 0.09, 0.08, 0, 0.58, lengthM * 0.5 + 0.02),
-        slot: 'taillight',
-      });
-
-      const wheels = this.buildWheelGeometries(
-        0.32,
-        0.3,
-        widthM * 0.48,
-        [-lengthM * 0.32, lengthM * 0.32],
-      );
-      parts.push({ geo: wheels.tiresGeo, slot: 'tire' });
-      parts.push({ geo: wheels.rimsGeo, slot: 'rim' });
-    } else if (archetype === 'delivery-van') {
-      widthM = 2.08;
-      lengthM = 5.45;
-      blinkerY = 1.44;
-
-      addShadow(widthM * 1.24, lengthM * 1.15);
-
-      parts.push({
-        geo: bakeBox(widthM * 0.98, 0.24, lengthM * 1.01, 0, 0.36, 0),
-        slot: 'trim',
-      });
-
-      parts.push({
-        geo: mergeSlotGeos([
-          bakeBox(widthM * 0.96, 0.96, 1.48, 0, 0.92, -lengthM * 0.5 + 0.78),
-          bakeBox(widthM, 1.88, lengthM - 1.38, 0, 1.38, 0.68),
-        ]),
-        slot: 'body',
-        castShadow: true,
-        receiveShadow: true,
-      });
-
-      parts.push({
-        geo: bakeBox(widthM * 0.9, 0.72, 1.18, 0, 1.62, -lengthM * 0.5 + 1.08),
-        slot: 'glass',
-      });
-
-      parts.push({
-        geo: bakeBox(widthM * 1.01, 0.22, lengthM - 1.5, 0, 1.18, 0.68),
-        slot: 'stripe',
-      });
-
-      parts.push({
-        geo: mergeSlotGeos([
-          bakeBox(0.4, 0.16, 0.08, -widthM * 0.34, 0.72, -lengthM * 0.5 - 0.02),
-          bakeBox(0.4, 0.16, 0.08, widthM * 0.34, 0.72, -lengthM * 0.5 - 0.02),
-        ]),
-        slot: 'headlight',
-      });
-
-      parts.push({
-        geo: mergeSlotGeos([
-          bakeBox(0.18, 0.62, 0.08, -widthM * 0.42, 1.02, lengthM * 0.5 + 0.02),
-          bakeBox(0.18, 0.62, 0.08, widthM * 0.42, 1.02, lengthM * 0.5 + 0.02),
-          bakeBox(0.64, 0.09, 0.08, 0, 2.24, lengthM * 0.5 + 0.02),
-        ]),
-        slot: 'taillight',
-      });
-
-      const wheels = this.buildWheelGeometries(
-        0.39,
-        0.28,
-        widthM * 0.47,
-        [-lengthM * 0.32, lengthM * 0.32],
-      );
-      parts.push({ geo: wheels.tiresGeo, slot: 'tire' });
-      parts.push({ geo: wheels.rimsGeo, slot: 'rim' });
-    } else if (archetype === 'bus') {
-      widthM = 2.42;
-      lengthM = 9.4;
-      blinkerY = 1.38;
-
-      addShadow(widthM * 1.24, lengthM * 1.12);
-
-      parts.push({
-        geo: mergeSlotGeos([
-          bakeBox(widthM, 1.12, lengthM, 0, 0.96, 0),
-          bakeBox(widthM * 0.98, 0.42, lengthM * 0.99, 0, 2.76, 0),
-        ]),
-        slot: 'body',
-        castShadow: true,
-      });
-
-      parts.push({
-        geo: bakeBox(widthM * 1.005, 1.08, lengthM * 0.96, 0, 2.04, 0),
-        slot: 'glass',
-      });
-
-      parts.push({
-        geo: bakeBox(widthM * 0.62, 0.24, 3.6, 0, 3.08, 0.2),
-        slot: 'trim',
-      });
-
-      parts.push({
-        geo: mergeSlotGeos([
-          bakeBox(0.42, 0.18, 0.08, -widthM * 0.36, 0.72, -lengthM * 0.5 - 0.02),
-          bakeBox(0.42, 0.18, 0.08, widthM * 0.36, 0.72, -lengthM * 0.5 - 0.02),
-        ]),
-        slot: 'headlight',
-      });
-
-      parts.push({
-        geo: mergeSlotGeos([
-          bakeBox(0.32, 0.56, 0.08, -widthM * 0.4, 0.96, lengthM * 0.5 + 0.02),
-          bakeBox(0.32, 0.56, 0.08, widthM * 0.4, 0.96, lengthM * 0.5 + 0.02),
-          bakeBox(widthM * 0.72, 0.1, 0.08, 0, 2.78, lengthM * 0.5 + 0.02),
-        ]),
-        slot: 'taillight',
-      });
-
-      const wheels = this.buildWheelGeometries(
-        0.48,
-        0.34,
-        widthM * 0.47,
-        [-lengthM * 0.33, lengthM * 0.28, lengthM * 0.4],
-      );
-      parts.push({ geo: wheels.tiresGeo, slot: 'tire' });
-      parts.push({ geo: wheels.rimsGeo, slot: 'rim' });
-    } else {
-      // truck
-      widthM = 2.4;
-      lengthM = 8.6;
-      blinkerY = 0.96;
-
-      addShadow(widthM * 1.24, lengthM * 1.12);
-
-      parts.push({
-        geo: mergeSlotGeos([
-          bakeBox(widthM * 0.86, 0.34, lengthM * 0.96, 0, 0.62, 0),
-          bakeBox(widthM * 0.94, 0.24, 0.16, 0, 0.58, lengthM * 0.5 + 0.02),
-        ]),
-        slot: 'trim',
-      });
-
-      parts.push({
-        geo: bakeBox(
-          widthM * 0.94,
-          2.05,
-          2.25,
-          0,
-          1.66,
-          -lengthM * 0.5 + 1.18,
-        ),
-        slot: 'body',
-        castShadow: true,
-      });
-
-      parts.push({
-        geo: bakeBox(
-          widthM * 0.95,
-          0.78,
-          1.4,
-          0,
-          2.08,
-          -lengthM * 0.5 + 0.78,
-        ),
-        slot: 'glass',
-      });
-
-      parts.push({
-        geo: bakeBox(widthM, 2.55, 6.05, 0, 2.08, lengthM * 0.5 - 3.05),
-        slot: 'cargo',
-        castShadow: true,
-        receiveShadow: true,
-      });
-
-      parts.push({
-        geo: mergeSlotGeos([
-          bakeBox(0.42, 0.18, 0.08, -widthM * 0.34, 0.88, -lengthM * 0.5 - 0.02),
-          bakeBox(0.42, 0.18, 0.08, widthM * 0.34, 0.88, -lengthM * 0.5 - 0.02),
-        ]),
-        slot: 'headlight',
-      });
-
-      parts.push({
-        geo: mergeSlotGeos([
-          bakeBox(0.42, 0.18, 0.08, -widthM * 0.36, 0.68, lengthM * 0.5 + 0.06),
-          bakeBox(0.42, 0.18, 0.08, widthM * 0.36, 0.68, lengthM * 0.5 + 0.06),
-          bakeBox(widthM * 0.78, 0.1, 0.08, 0, 3.24, lengthM * 0.5 + 0.02),
-        ]),
-        slot: 'taillight',
-      });
-
-      const wheels = this.buildWheelGeometries(
-        0.48,
-        0.36,
-        widthM * 0.46,
-        [-lengthM * 0.36, lengthM * 0.18, lengthM * 0.36],
-      );
-      parts.push({ geo: wheels.tiresGeo, slot: 'tire' });
-      parts.push({ geo: wheels.rimsGeo, slot: 'rim' });
-    }
-
-    const blinkerGeo = new THREE.BoxGeometry(0.24, 0.1, 0.09);
-    this.sharedGeometries.push(blinkerGeo);
-    for (let i = 0; i < parts.length; i += 1) {
-      this.sharedGeometries.push(parts[i].geo);
-    }
-
-    const blueprint: ArchetypeBlueprint = {
-      widthM,
-      lengthM,
-      blinkerGeo,
-      blinkerX: widthM * 0.41,
-      blinkerY,
-      blinkerZ: lengthM * 0.5 + 0.03,
-      parts,
-    };
-    this.blueprintCache.set(archetype, blueprint);
-    return blueprint;
-  }
-
-  private buildCompositeVehicle(
-    archetype: VehicleArchetype,
-    paintHex: number,
-  ): {
-    group: THREE.Group;
-    widthM: number;
-    lengthM: number;
-    leftBlinkerMesh: THREE.Mesh;
-    rightBlinkerMesh: THREE.Mesh;
-    shadowCasterMeshes: THREE.Mesh[];
-  } {
-    const root = new THREE.Group();
-    const bp = this.getOrCreateBlueprint(archetype);
-    const bodyMat = this.getBodyMaterial(archetype, paintHex);
-    const shadowCasterMeshes: THREE.Mesh[] = [];
-
-    for (let i = 0; i < bp.parts.length; i += 1) {
-      const part = bp.parts[i];
-      const mesh = new THREE.Mesh(part.geo, this.getSlotMaterial(part.slot, bodyMat));
-      if (part.castShadow) {
-        mesh.castShadow = this.shadowsEnabled;
-        shadowCasterMeshes.push(mesh);
-      }
-      if (part.receiveShadow) {
-        mesh.receiveShadow = true;
-      }
-      root.add(mesh);
-    }
-
-    const leftBlinkerMesh = new THREE.Mesh(bp.blinkerGeo, this.blinkerOffMat);
-    leftBlinkerMesh.position.set(-bp.blinkerX, bp.blinkerY, bp.blinkerZ);
-    root.add(leftBlinkerMesh);
-
-    const rightBlinkerMesh = new THREE.Mesh(bp.blinkerGeo, this.blinkerOffMat);
-    rightBlinkerMesh.position.set(bp.blinkerX, bp.blinkerY, bp.blinkerZ);
-    root.add(rightBlinkerMesh);
-
-    return {
-      group: root,
-      widthM: bp.widthM,
-      lengthM: bp.lengthM,
-      leftBlinkerMesh,
-      rightBlinkerMesh,
-      shadowCasterMeshes,
-    };
   }
 
   private setVehicleBlinkers(
@@ -759,13 +90,27 @@ export class TrafficSystem {
   ): void {
     if (v.leftBlinkerOn !== leftOn) {
       v.leftBlinkerOn = leftOn;
-      v.leftBlinkerMesh.material = leftOn ? this.blinkerOnMat : this.blinkerOffMat;
+      const mat = leftOn ? this.builder.blinkerOnMat : this.builder.blinkerOffMat;
+      for (let i = 0; i < v.leftBlinkerMeshes.length; i += 1) {
+        v.leftBlinkerMeshes[i].material = mat;
+      }
     }
     if (v.rightBlinkerOn !== rightOn) {
       v.rightBlinkerOn = rightOn;
-      v.rightBlinkerMesh.material = rightOn
-        ? this.blinkerOnMat
-        : this.blinkerOffMat;
+      const mat = rightOn ? this.builder.blinkerOnMat : this.builder.blinkerOffMat;
+      for (let i = 0; i < v.rightBlinkerMeshes.length; i += 1) {
+        v.rightBlinkerMeshes[i].material = mat;
+      }
+    }
+  }
+
+  private setVehicleBraking(v: TrafficVehicleInstance, braking: boolean): void {
+    if (v.isBraking !== braking) {
+      v.isBraking = braking;
+      const mat = braking ? this.builder.brakeOnMat : this.builder.brakeOffMat;
+      for (let i = 0; i < v.brakeMeshes.length; i += 1) {
+        v.brakeMeshes[i].material = mat;
+      }
     }
   }
 
@@ -812,31 +157,27 @@ export class TrafficSystem {
 
     for (let i = 0; i < count; i += 1) {
       const archetype = pattern[i % pattern.length];
-      let colorHex = VEHICLE_COLORS[i % VEHICLE_COLORS.length];
-      if (archetype === 'sports-car') {
-        colorHex = SPORTS_COLORS[i % SPORTS_COLORS.length];
-      } else if (archetype === 'bus') {
-        colorHex = BUS_COLORS[i % BUS_COLORS.length];
-      } else if (archetype === 'truck') {
-        colorHex = TRUCK_CAB_COLORS[i % TRUCK_CAB_COLORS.length];
-      } else if (archetype === 'delivery-van') {
-        colorHex = DELIVERY_VAN_COLORS[i % DELIVERY_VAN_COLORS.length];
-      }
+      const paintHex = this.builder.pickPaintHex(archetype, i);
+      const built = this.builder.buildVehicle(archetype, paintHex);
 
-      const built = this.buildCompositeVehicle(archetype, colorHex);
       const isHeavy = archetype === 'bus' || archetype === 'truck';
       const laneIndex = isHeavy
         ? i % 2 === 0
           ? 0
           : 3
         : i % LANE_CENTERS_X.length;
-
       const baseSpeed = this.pickSpeedForArchetype(archetype, laneIndex);
+
+      for (let m = 0; m < built.shadowCasterMeshes.length; m += 1) {
+        built.shadowCasterMeshes[m].castShadow = this.shadowsEnabled;
+      }
 
       this.group.add(built.group);
       this.vehicles.push({
         group: built.group,
         archetype,
+        plateNumber: built.plateNumber,
+        plateTextures: built.plateTextures,
         laneIndex,
         targetLaneIndex: laneIndex,
         laneChangeCooldown: 3 + Math.random() * 7,
@@ -846,12 +187,17 @@ export class TrafficSystem {
         baseSpeedMs: baseSpeed,
         widthM: built.widthM,
         lengthM: built.lengthM,
+        heightM: built.heightM,
         nearMissAwarded: false,
         overtakeAwarded: false,
         collisionCooldown: 0,
         active: true,
-        leftBlinkerMesh: built.leftBlinkerMesh,
-        rightBlinkerMesh: built.rightBlinkerMesh,
+        wheels: built.wheels,
+        brakeMeshes: built.brakeMeshes,
+        isBraking: false,
+        brakeHoldTimer: 0,
+        leftBlinkerMeshes: built.leftBlinkerMeshes,
+        rightBlinkerMeshes: built.rightBlinkerMeshes,
         leftBlinkerOn: false,
         rightBlinkerOn: false,
         shadowCasterMeshes: built.shadowCasterMeshes,
@@ -894,14 +240,7 @@ export class TrafficSystem {
   }
 
   public setNightLighting(isDarkOrFog: boolean): void {
-    const headIntensity = isDarkOrFog ? 5.2 : 2.6;
-    const tailIntensity = isDarkOrFog ? 4.8 : 2.8;
-    for (let i = 0; i < this.headlightMaterials.length; i += 1) {
-      this.headlightMaterials[i].emissiveIntensity = headIntensity;
-    }
-    for (let i = 0; i < this.taillightMaterials.length; i += 1) {
-      this.taillightMaterials[i].emissiveIntensity = tailIntensity;
-    }
+    this.builder.setNightLighting(isDarkOrFog);
   }
 
   private getTargetActiveCount(): number {
@@ -960,6 +299,8 @@ export class TrafficSystem {
       v.signalLeadTimer = 0;
       v.laneChangeCooldown = 4 + Math.random() * 8;
       this.setVehicleBlinkers(v, false, false);
+      this.setVehicleBraking(v, false);
+      v.brakeHoldTimer = 0;
       v.group.rotation.y = 0;
       v.baseSpeedMs = this.pickSpeedForArchetype(v.archetype, laneIndex);
       v.speedMs = v.baseSpeedMs;
@@ -968,10 +309,27 @@ export class TrafficSystem {
       v.collisionCooldown = 0;
 
       const spacing = v.lengthM + 38 + Math.random() * 24;
-      const zPos = laneCursors[laneIndex];
-      laneCursors[laneIndex] -= spacing;
+      let zPos: number;
+      let finalLane = laneIndex;
+      if (idx === 1) {
+        finalLane = 0; // Left outer expressway lane behind left mirror
+        zPos = 22;
+      } else if (idx === 2) {
+        finalLane = 3; // Right outer expressway lane behind right mirror
+        zPos = 38;
+      } else if (idx === 4) {
+        finalLane = 1; // Left inner lane cruising slightly behind
+        zPos = 62;
+      } else {
+        zPos = laneCursors[laneIndex];
+        laneCursors[laneIndex] -= spacing;
+      }
 
-      v.group.position.set(LANE_CENTERS_X[laneIndex], 0, zPos);
+      v.laneIndex = finalLane;
+      v.targetLaneIndex = finalLane;
+      v.baseSpeedMs = this.pickSpeedForArchetype(v.archetype, finalLane);
+      v.speedMs = v.baseSpeedMs;
+      v.group.position.set(LANE_CENTERS_X[finalLane], 0, zPos);
       v.active = idx < activeTarget;
       v.group.visible = v.active;
       const shouldCastShadow =
@@ -1021,6 +379,7 @@ export class TrafficSystem {
         v.collisionCooldown = Math.max(0, v.collisionCooldown - safeDt);
       }
 
+      const prevSpeedMs = v.speedMs;
       let desiredSpeed = v.baseSpeedMs;
       for (let j = 0; j < this.vehicles.length; j += 1) {
         if (i === j) continue;
@@ -1155,10 +514,63 @@ export class TrafficSystem {
         }
       }
 
+      // Prevent faster approaching rear traffic from colliding blindly into a slow/stopped player
+      let forcedBrake = false;
+      if (
+        parkedAvoidX === null &&
+        playerAltitudeM < 1.5 &&
+        v.group.position.z > 1.8 &&
+        v.group.position.z < 28 &&
+        v.speedMs > playerSpeedMs + 0.5 &&
+        Math.abs(v.group.position.x - playerLateralX) < v.widthM * 0.5 + 1.25
+      ) {
+        if (!v.isChangingLane && canChangeLanes) {
+          const leftLane = v.laneIndex - 1;
+          const rightLane = v.laneIndex + 1;
+          let passLane: number | undefined;
+          if (leftLane >= 0 && Math.abs(LANE_CENTERS_X[leftLane] - playerLateralX) > 2.0) {
+            passLane = leftLane;
+          } else if (
+            rightLane < LANE_CENTERS_X.length &&
+            Math.abs(LANE_CENTERS_X[rightLane] - playerLateralX) > 2.0
+          ) {
+            passLane = rightLane;
+          }
+          if (passLane !== undefined) {
+            v.targetLaneIndex = passLane;
+            v.isChangingLane = true;
+            v.signalLeadTimer = 0.25;
+          }
+        }
+        v.speedMs = Math.min(v.speedMs, Math.max(0, playerSpeedMs));
+        forcedBrake = true;
+      }
+
+      // Authentic deceleration-linked brake light activation with short hysteresis
+      const decelRate = (prevSpeedMs - v.speedMs) / safeDt;
+      const activelySlowing =
+        forcedBrake ||
+        decelRate > 0.75 ||
+        desiredSpeed < v.speedMs - 1.1 ||
+        v.speedMs < v.baseSpeedMs - 2.4;
+      if (activelySlowing) {
+        v.brakeHoldTimer = 0.28;
+      } else if (v.brakeHoldTimer > 0) {
+        v.brakeHoldTimer = Math.max(0, v.brakeHoldTimer - safeDt);
+      }
+      this.setVehicleBraking(v, v.brakeHoldTimer > 0);
+
+      // Drive each individual wheel pivot rotation from real road speed
+      const travelDist = v.speedMs * safeDt;
+      for (let w = 0; w < v.wheels.length; w += 1) {
+        const wh = v.wheels[w];
+        wh.pivot.rotation.x -= (travelDist / wh.radius) * wh.spinSign;
+      }
+
       const relativeDeltaZ = (playerSpeedMs - v.speedMs) * safeDt;
       v.group.position.z += relativeDeltaZ;
 
-      if (v.group.position.z > 42) {
+      if (v.group.position.z > 92) {
         if (i >= targetActive) {
           v.active = false;
           v.group.visible = false;
@@ -1188,17 +600,7 @@ export class TrafficSystem {
 
       const hitHalfWidth = v.widthM * 0.5 + 0.36;
       const hitHalfLength = v.lengthM * 0.5 + 0.95;
-      const vHeightM =
-        v.archetype === 'truck'
-          ? 3.45
-          : v.archetype === 'bus'
-            ? 3.25
-            : v.archetype === 'delivery-van'
-              ? 2.35
-              : v.archetype === 'suv'
-                ? 1.9
-                : 1.55;
-      const flyingClear = playerAltitudeM >= vHeightM - 0.1;
+      const flyingClear = playerAltitudeM >= v.heightM - 0.1;
 
       if (
         !flyingClear &&
@@ -1291,6 +693,8 @@ export class TrafficSystem {
     v.isChangingLane = false;
     v.signalLeadTimer = 0;
     this.setVehicleBlinkers(v, false, false);
+    this.setVehicleBraking(v, false);
+    v.brakeHoldTimer = 0;
     v.group.rotation.y = 0;
     v.baseSpeedMs = this.pickSpeedForArchetype(v.archetype, chosenLane);
     v.speedMs = v.baseSpeedMs;
@@ -1353,6 +757,7 @@ export class TrafficSystem {
   public getVehicleSummary(): {
     total: number;
     active: number;
+    uniquePlates: number;
     archetypes: Record<VehicleArchetype, number>;
   } {
     const archetypes: Record<VehicleArchetype, number> = {
@@ -1364,35 +769,30 @@ export class TrafficSystem {
       bus: 0,
       truck: 0,
     };
+    const plateSet = new Set<string>();
     let active = 0;
     for (let i = 0; i < this.vehicles.length; i += 1) {
       const v = this.vehicles[i];
       archetypes[v.archetype] += 1;
+      plateSet.add(v.plateNumber);
       if (v.active) active += 1;
     }
-    return { total: this.vehicles.length, active, archetypes };
+    return {
+      total: this.vehicles.length,
+      active,
+      uniquePlates: plateSet.size,
+      archetypes,
+    };
   }
 
   public dispose(): void {
-    this.contactShadowTexture.dispose();
-    const disposedGeos = new Set<THREE.BufferGeometry>();
-    for (let i = 0; i < this.sharedGeometries.length; i += 1) {
-      const g = this.sharedGeometries[i];
-      if (!disposedGeos.has(g)) {
-        disposedGeos.add(g);
-        g.dispose();
+    for (let i = 0; i < this.vehicles.length; i += 1) {
+      const texs = this.vehicles[i].plateTextures;
+      for (let t = 0; t < texs.length; t += 1) {
+        texs[t].dispose();
       }
     }
-    const disposedMats = new Set<THREE.Material>();
-    for (let i = 0; i < this.sharedMaterials.length; i += 1) {
-      const m = this.sharedMaterials[i];
-      if (!disposedMats.has(m)) {
-        disposedMats.add(m);
-        m.dispose();
-      }
-    }
-    this.bodyMatCache.clear();
-    this.blueprintCache.clear();
+    this.builder.dispose();
     this.vehicles = [];
   }
 }

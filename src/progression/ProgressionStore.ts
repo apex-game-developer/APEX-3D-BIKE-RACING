@@ -46,11 +46,19 @@ import type {
   WeatherMode,
 } from '../types/game';
 
-const STORAGE_KEY = 'apex_velocity_3d_save_v3';
-const LEGACY_STORAGE_KEYS = [
+export const LEGACY_MAIN_STORAGE_KEY = 'apex_velocity_3d_save_v3';
+export const GUEST_STORAGE_KEY = 'apex_velocity_3d_guest_v3';
+export const LEGACY_STORAGE_KEYS = [
+  'apex_velocity_3d_save_v3',
   'apex_velocity_3d_save_v2',
   'apex_velocity_3d_save_v1',
 ];
+
+export function getStorageKeyForUid(uid: string): string {
+  return `apex_velocity_3d_uid_${uid}`;
+}
+
+let activeStorageKey: string = GUEST_STORAGE_KEY;
 
 const VALID_ENVIRONMENTS = new Set<EnvironmentId>(
   ENVIRONMENT_DATABASE.map((e) => e.id),
@@ -227,18 +235,20 @@ export class ProgressionStore {
     this.ensureDailyChallengesFresh(false);
   }
 
-  private readRawStorage(): string | null {
+  private readRawStorage(key = activeStorageKey, allowLegacyFallback = key === GUEST_STORAGE_KEY): string | null {
     if (typeof window === 'undefined' || !window.localStorage) return null;
-    const current = window.localStorage.getItem(STORAGE_KEY);
+    const current = window.localStorage.getItem(key);
     if (current) return current;
-    for (const legacyKey of LEGACY_STORAGE_KEYS) {
-      const legacy = window.localStorage.getItem(legacyKey);
-      if (legacy) return legacy;
+    if (allowLegacyFallback) {
+      for (const legacyKey of LEGACY_STORAGE_KEYS) {
+        const legacy = window.localStorage.getItem(legacyKey);
+        if (legacy) return legacy;
+      }
     }
     return null;
   }
 
-  private loadFromStorage(): ProgressionSaveData {
+  private loadFromStorage(key = activeStorageKey, allowLegacyFallback = key === GUEST_STORAGE_KEY): ProgressionSaveData {
     const fallback = createDefaultSaveData();
     const validBikeIds = new Set(MOTORCYCLE_DATABASE.map((b) => b.id));
     const validCareerMissionIds = new Set(ALL_CAREER_MISSIONS.map((m) => m.id));
@@ -247,7 +257,7 @@ export class ProgressionStore {
     const starterId = MOTORCYCLE_DATABASE[0].id;
 
     try {
-      const raw = this.readRawStorage();
+      const raw = this.readRawStorage(key, allowLegacyFallback);
       if (!raw) return fallback;
       const parsed = JSON.parse(raw) as Partial<ProgressionSaveData>;
 
@@ -485,15 +495,186 @@ export class ProgressionStore {
     }
   }
 
-  private persist(): void {
+  private dirty = false;
+
+  private persist(notify = true): void {
+    this.dirty = false;
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
-        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
+        window.localStorage.setItem(activeStorageKey, JSON.stringify(this.state));
       }
     } catch {
       // Storage quota or private browsing restriction
     }
+    if (notify) {
+      this.listeners.forEach((listener) => listener(this.getSnapshot()));
+    }
+  }
+
+  public getActiveStorageKey(): string {
+    return activeStorageKey;
+  }
+
+  public readGuestSaveIfAny(): ProgressionSaveData | null {
+    const raw = this.readRawStorage(GUEST_STORAGE_KEY, true);
+    if (!raw) return null;
+    return this.sanitizeParsedSave(raw);
+  }
+
+  public hasMeaningfulProgress(data: ProgressionSaveData): boolean {
+    const starterId = MOTORCYCLE_DATABASE[0].id;
+    return (
+      data.records.runsCompleted > 0 ||
+      data.records.totalDistanceKm > 0.05 ||
+      data.xp > 0 ||
+      data.level > 1 ||
+      data.credits !== 18500 ||
+      data.unlockedBikeIds.some((id) => id !== starterId) ||
+      data.completedMissionIds.length > 0 ||
+      data.completedRacingMissionIds.length > 0 ||
+      data.completedPoliceChallengeIds.length > 0 ||
+      data.unlockedAchievementIds.length > 0
+    );
+  }
+
+  public switchToGuestStorage(clearLocal = false): ProgressionSaveData {
+    activeStorageKey = GUEST_STORAGE_KEY;
+    if (clearLocal && typeof window !== 'undefined' && window.localStorage) {
+      try {
+        window.localStorage.removeItem(GUEST_STORAGE_KEY);
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    this.state = clearLocal ? createDefaultSaveData() : this.loadFromStorage(GUEST_STORAGE_KEY, true);
+    this.ensureDailyChallengesFresh(false);
+    this.dirty = false;
     this.listeners.forEach((listener) => listener(this.getSnapshot()));
+    return this.getSnapshot();
+  }
+
+  public switchToUidStorage(uid: string, cloudSave?: ProgressionSaveData | null): ProgressionSaveData {
+    activeStorageKey = getStorageKeyForUid(uid);
+    if (cloudSave) {
+      this.state = this.sanitizeSaveObject(cloudSave);
+    } else {
+      this.state = this.loadFromStorage(activeStorageKey, false);
+    }
+    this.ensureDailyChallengesFresh(false);
+    this.persist(true);
+    return this.getSnapshot();
+  }
+
+  public replaceStateAndPersist(next: ProgressionSaveData): void {
+    this.state = this.sanitizeSaveObject(next);
+    this.ensureDailyChallengesFresh(false);
+    this.persist(true);
+  }
+
+  public sanitizeSaveObject(raw: Partial<ProgressionSaveData>): ProgressionSaveData {
+    return this.sanitizeParsedSave(JSON.stringify(raw)) ?? createDefaultSaveData();
+  }
+
+  private sanitizeParsedSave(raw: string): ProgressionSaveData | null {
+    const prevKey = activeStorageKey;
+    try {
+      const parsed = JSON.parse(raw) as Partial<ProgressionSaveData>;
+      if (!parsed || typeof parsed !== 'object') return null;
+      const tempKey = '__apex_temp_parse__';
+      void tempKey;
+      const fallback = createDefaultSaveData();
+      const validBikeIds = new Set(MOTORCYCLE_DATABASE.map((b) => b.id));
+      const starterId = MOTORCYCLE_DATABASE[0].id;
+      const validUnlocked = Array.isArray(parsed.unlockedBikeIds)
+        ? Array.from(new Set(parsed.unlockedBikeIds.filter((id) => validBikeIds.has(id))))
+        : [];
+      if (!validUnlocked.includes(starterId)) {
+        validUnlocked.unshift(starterId);
+      }
+      const selectedBikeId =
+        typeof parsed.selectedBikeId === 'string' && validUnlocked.includes(parsed.selectedBikeId)
+          ? parsed.selectedBikeId
+          : starterId;
+      const upgrades: Record<string, BikeUpgradeLevels> = { ...fallback.upgrades };
+      if (parsed.upgrades && typeof parsed.upgrades === 'object') {
+        for (const [k, v] of Object.entries(parsed.upgrades)) {
+          if (validBikeIds.has(k)) upgrades[k] = migrateBikeUpgrades(v);
+        }
+      }
+      const customizations: Record<string, BikeCustomization> = { ...fallback.customizations };
+      if (parsed.customizations && typeof parsed.customizations === 'object') {
+        for (const [k, v] of Object.entries(parsed.customizations)) {
+          if (validBikeIds.has(k) && v && typeof v === 'object') {
+            customizations[k] = { ...DEFAULT_BIKE_CUSTOMIZATION, ...v };
+          }
+        }
+      }
+      const validCareerIds = new Set(ALL_CAREER_MISSIONS.map((m) => m.id));
+      const validRacingIds = new Set(RACING_MISSIONS.map((m) => m.id));
+      const validAchIds = new Set(ALL_ACHIEVEMENTS.map((a) => a.id));
+      return {
+        ...fallback,
+        ...parsed,
+        version: 3,
+        riderName:
+          typeof parsed.riderName === 'string' && parsed.riderName.trim()
+            ? parsed.riderName.trim().slice(0, 24)
+            : fallback.riderName,
+        credits:
+          typeof parsed.credits === 'number' && Number.isFinite(parsed.credits) && parsed.credits >= 0
+            ? Math.min(999999999, Math.round(parsed.credits))
+            : fallback.credits,
+        xp:
+          typeof parsed.xp === 'number' && Number.isFinite(parsed.xp) && parsed.xp >= 0
+            ? Math.min(999999999, Math.round(parsed.xp))
+            : fallback.xp,
+        level:
+          typeof parsed.level === 'number' && Number.isFinite(parsed.level) && parsed.level >= 1
+            ? Math.min(500, Math.round(parsed.level))
+            : fallback.level,
+        selectedBikeId,
+        unlockedBikeIds: validUnlocked,
+        selectedLiveries: {
+          ...fallback.selectedLiveries,
+          ...(parsed.selectedLiveries && typeof parsed.selectedLiveries === 'object'
+            ? parsed.selectedLiveries
+            : {}),
+        },
+        customizations,
+        upgrades,
+        completedMissionIds: Array.isArray(parsed.completedMissionIds)
+          ? Array.from(new Set(parsed.completedMissionIds.filter((id) => validCareerIds.has(id))))
+          : [],
+        unlockedAchievementIds: Array.isArray(parsed.unlockedAchievementIds)
+          ? Array.from(new Set(parsed.unlockedAchievementIds.filter((id) => validAchIds.has(id))))
+          : [],
+        completedRacingMissionIds: Array.isArray(parsed.completedRacingMissionIds)
+          ? Array.from(new Set(parsed.completedRacingMissionIds.filter((id) => validRacingIds.has(id))))
+          : [],
+        claimedRacingMissionIds: Array.isArray(parsed.claimedRacingMissionIds)
+          ? Array.from(new Set(parsed.claimedRacingMissionIds.filter((id) => validRacingIds.has(id))))
+          : [],
+        completedPoliceChallengeIds: Array.isArray(parsed.completedPoliceChallengeIds)
+          ? Array.from(new Set(parsed.completedPoliceChallengeIds.filter((id) => typeof id === 'string')))
+          : [],
+        records: {
+          ...fallback.records,
+          ...(parsed.records && typeof parsed.records === 'object' ? parsed.records : {}),
+        },
+        settings: {
+          ...fallback.settings,
+          ...(parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : {}),
+          environmentId: migrateEnvironment(parsed.settings?.environmentId),
+          timeOfDay: migrateTimeOfDay(parsed.settings?.timeOfDay),
+          weather: migrateWeather(parsed.settings?.weather),
+          cameraMode: migrateCamera(parsed.settings?.cameraMode),
+          graphicsQuality: migrateGraphicsQuality(parsed.settings?.graphicsQuality),
+        },
+      };
+    } catch {
+      void prevKey;
+      return null;
+    }
   }
 
   /**
@@ -592,7 +773,11 @@ export class ProgressionStore {
       return { ok: true };
     }
     if (this.state.credits < spec.priceCredits) {
-      return { ok: false, reason: 'Insufficient credits' };
+      const needed = spec.priceCredits - this.state.credits;
+      return {
+        ok: false,
+        reason: `Insufficient credits — Need ${needed.toLocaleString()} more CR (Balance: ${this.state.credits.toLocaleString()} CR)`,
+      };
     }
     this.state = {
       ...this.state,
@@ -918,6 +1103,7 @@ export class ProgressionStore {
     if (shouldFlushStorage) {
       this.persist();
     } else {
+      this.dirty = true;
       // Notify subscribed UI without hammering localStorage on every tick
       this.listeners.forEach((listener) => listener(this.getSnapshot()));
     }
@@ -930,10 +1116,11 @@ export class ProgressionStore {
   }
 
   /**
-   * Forces a safe persistence write of any live in-memory mission progress
-   * (e.g. when pausing or exiting a ride back to menu).
+   * Forces a safe persistence write ONLY when live in-memory mission progress
+   * has unsaved changes (e.g. when pausing or exiting a ride back to menu).
    */
   public flushProgressToStorage(): void {
+    if (!this.dirty) return;
     this.persist();
   }
 
@@ -1310,6 +1497,32 @@ export class ProgressionStore {
       completedRacingMissionIds: mergedCompletedMissions,
       completedDailyChallengeIds: mergedCompletedDailies,
     };
+  }
+
+  /**
+   * Synchronizes credits, XP, and level strictly from an authoritative backend
+   * transaction response (e.g., AIE daily reward claim) without double-awarding.
+   */
+  public applyVerifiedServerBalance(
+    credits: number,
+    xp: number,
+    level: number,
+  ): void {
+    if (
+      !Number.isFinite(credits) ||
+      !Number.isFinite(xp) ||
+      !Number.isFinite(level)
+    ) {
+      return;
+    }
+    this.state = {
+      ...this.state,
+      credits: Math.max(0, Math.min(999999999, Math.round(credits))),
+      xp: Math.max(0, Math.min(999999999, Math.round(xp))),
+      level: Math.max(1, Math.min(500, Math.round(level))),
+    };
+    this.evaluateAchievements();
+    this.persist();
   }
 
   public resetProgress(): void {

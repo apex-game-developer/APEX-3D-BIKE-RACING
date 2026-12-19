@@ -1,0 +1,13 @@
+{
+  "firestore": {
+    "database": "ai-studio-apexvelocity3dsu-520b8917-afce-4f8d-926e-c7ba13f18443",
+    "rules": "firestore.rules"
+  },
+  "functions": [
+    {
+      "source": "functions",
+      "codebase": "apex-intelligence-engine",
+      "runtime": "nodejs22"
+    }
+  ]
+}
